@@ -40,6 +40,12 @@ pub fn run(ctx: &Context) -> Result<()> {
     }
 
     let removed = remove_token()?;
+    if ctx.json {
+        return ctx.print_json(&serde_json::json!({
+            "disconnected": true,
+            "removedLocalToken": removed,
+        }));
+    }
     if removed {
         println!("Account disconnected.");
     } else {

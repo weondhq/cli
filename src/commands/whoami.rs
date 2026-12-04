@@ -4,6 +4,7 @@ use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::StatusCode;
 use serde::Deserialize;
+use serde_json::json;
 use std::time::Duration;
 
 #[derive(Debug, Default, Deserialize)]
@@ -46,8 +47,14 @@ pub fn run(ctx: &Context) -> Result<()> {
             if ctx.token_override.is_some() {
                 return Err(err);
             }
+            if ctx.json {
+                return ctx.print_json(&json!({
+                    "authenticated": false,
+                    "reason": "not_connected",
+                }));
+            }
             println!("Not connected.");
-            println!("  Run 'weoc connect' or set WEOND_TOKEN / --token.");
+            println!("  Run 'wec connect' or set WEOND_TOKEN / --token.");
             return Ok(());
         }
     };
@@ -69,8 +76,15 @@ pub fn run(ctx: &Context) -> Result<()> {
     let body = read_bounded_body(resp)?;
 
     if status == StatusCode::UNAUTHORIZED {
+        if ctx.json {
+            return ctx.print_json(&json!({
+                "authenticated": false,
+                "reason": "unauthorized",
+                "source": auth.source.label(),
+            }));
+        }
         println!("Session token is invalid or expired.");
-        println!("  Run 'weoc connect' or check WEOND_TOKEN.");
+        println!("  Run 'wec connect' or check WEOND_TOKEN.");
         return Ok(());
     }
     if status != StatusCode::OK {
@@ -89,8 +103,25 @@ pub fn run(ctx: &Context) -> Result<()> {
     let user = parsed.user.or(nested.user).unwrap_or_default();
 
     if !authenticated || user.id.is_empty() {
+        if ctx.json {
+            return ctx.print_json(&json!({ "authenticated": false }));
+        }
         println!("Not signed in.");
         return Ok(());
+    }
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "authenticated": true,
+            "source": auth.source.label(),
+            "user": {
+                "id": user.id,
+                "name": user.name,
+                "email": user.email,
+                "provider": user.provider,
+                "avatarUrl": user.avatar_url,
+            },
+        }));
     }
 
     let provider_display = if user.provider.trim().is_empty() {

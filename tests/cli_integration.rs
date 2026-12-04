@@ -132,8 +132,8 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> CapturedRequest {
     }
 }
 
-fn weoc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_weoc"));
+fn wec_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wec"));
     cmd.current_dir(cwd)
         .env_remove("WEOND_TOKEN")
         .env_remove("WEOND_API_URL")
@@ -143,14 +143,14 @@ fn weoc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
 }
 
 #[test]
-fn cli_version_outputs_1_1_0() {
+fn cli_version_outputs_1_2_0() {
     let tmp = tempdir().unwrap();
-    let out = weoc_cmd(tmp.path(), tmp.path())
+    let out = wec_cmd(tmp.path(), tmp.path())
         .arg("--version")
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weoc 1.1.0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "wec 1.2.0");
 }
 
 #[test]
@@ -190,8 +190,8 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
     }
     });
 
-    // 1. `weoc connect --token` validates via GET /req/auth/me and saves token.json.
-    let conn = weoc_cmd(&cfg_dir, &work_dir)
+    // 1. `wec connect --token` validates via GET /req/auth/me and saves token.json.
+    let conn = wec_cmd(&cfg_dir, &work_dir)
         .args([
             "--api",
             &server.base_url,
@@ -206,11 +206,11 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
         "connect failed: {}",
         String::from_utf8_lossy(&conn.stderr)
     );
-    let token_path = cfg_dir.join("weoc").join("token.json");
+    let token_path = cfg_dir.join("wec").join("token.json");
     assert!(token_path.exists());
 
     // 2. `WEOND_TOKEN` overrides token.json without overwriting it.
-    let whoami_env = weoc_cmd(&cfg_dir, &work_dir)
+    let whoami_env = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_env_override_999")
         .args(["--api", &server.base_url, "whoami"])
         .output()
@@ -221,7 +221,7 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
     assert!(stdout_env.contains("API token"));
 
     // 3. Stored token remains intact and is used when WEOND_TOKEN is unset.
-    let whoami_file = weoc_cmd(&cfg_dir, &work_dir)
+    let whoami_file = wec_cmd(&cfg_dir, &work_dir)
         .args(["--api", &server.base_url, "whoami"])
         .output()
         .unwrap();
@@ -259,7 +259,7 @@ fn connect_token_stdin_rejects_401_without_writing_file() {
         )
     });
 
-    let mut child = weoc_cmd(&cfg_dir, tmp.path())
+    let mut child = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "connect", "--token-stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -274,7 +274,7 @@ fn connect_token_stdin_rejects_401_without_writing_file() {
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
-    assert!(!cfg_dir.join("weoc").join("token.json").exists());
+    assert!(!cfg_dir.join("wec").join("token.json").exists());
 }
 
 #[test]
@@ -303,16 +303,17 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
     // Sequence of calls:
     // 0: projects list -> GET /api/projects
     // 1: link my-app -> GET /api/projects
-    // 2: deploy (from .weond.json) -> POST /api/projects/my-app/deploy
-    // 3..4: rollback dep-99 -> GET /api/projects, POST /req (RollbackDeployment)
-    // 5..6: env list -e preview -> GET /api/projects, POST /req (WorkspaceCatalog)
-    // 7..8: env set API_URL val -e preview -> GET /api/projects, POST /req (SetEnvVar)
-    // 9..10: env rm API_URL -e preview -> GET /api/projects, POST /req (DeleteEnvVar)
-    // 11..12: domains list -> GET /api/projects, POST /req (WorkspaceCatalog)
-    // 13..14: domains add app.example.com -> GET /api/projects, POST /req (AddDomain)
-    // 15: domains verify dom-1 -> POST /req (VerifyDomain)
-    // 16: logs dep-99 -> GET /api/deployments/dep-99/logs?limit=25
-    let server = spawn_mock_server(17, move |_idx, req| {
+    // 2: deploy (from link file) -> GET /api/projects (resolve saved project id)
+    // 3: deploy -> POST /api/projects/my-app/deploy
+    // 4..5: rollback dep-99 -> GET /api/projects, POST /req (RollbackDeployment)
+    // 6..7: env list -e preview -> GET /api/projects, POST /req (WorkspaceCatalog)
+    // 8..9: env set API_URL val -e preview -> GET /api/projects, POST /req (SetEnvVar)
+    // 10..11: env rm API_URL -e preview -> GET /api/projects, POST /req (DeleteEnvVar)
+    // 12..13: domains list -> GET /api/projects, POST /req (WorkspaceCatalog)
+    // 14..15: domains add app.example.com -> GET /api/projects, POST /req (AddDomain)
+    // 16: domains verify dom-1 -> POST /req (VerifyDomain)
+    // 17: logs dep-99 -> GET /api/deployments/dep-99/logs?limit=25
+    let server = spawn_mock_server(18, move |_idx, req| {
         if req.method == "GET" && req.path == "/api/projects" {
             return (200, projects_resp.clone());
         }
@@ -447,7 +448,7 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
     });
 
     let run = |args: &[&str]| {
-        weoc_cmd(&cfg_dir, &work_dir)
+        wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_ci_token")
             .arg("--api")
             .arg(&server.base_url)
@@ -522,8 +523,8 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
 fn logs_empty_and_follow_403_and_disconnect_revocation() {
     let tmp = tempdir().unwrap();
     let cfg_dir = tmp.path().join("cfg");
-    std::fs::create_dir_all(cfg_dir.join("weoc")).unwrap();
-    let token_path = cfg_dir.join("weoc").join("token.json");
+    std::fs::create_dir_all(cfg_dir.join("wec")).unwrap();
+    let token_path = cfg_dir.join("wec").join("token.json");
     std::fs::write(&token_path, r#"{"access_token":"stored_tok_abc"}"#).unwrap();
 
     // 0: GET logs (empty) -> 200 {"data":{"logs":[]}}
@@ -550,7 +551,7 @@ fn logs_empty_and_follow_403_and_disconnect_revocation() {
         _ => unreachable!(),
     });
 
-    let empty = weoc_cmd(&cfg_dir, tmp.path())
+    let empty = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "logs", "dep-empty"])
         .output()
         .unwrap();
@@ -560,18 +561,974 @@ fn logs_empty_and_follow_403_and_disconnect_revocation() {
             .contains("No logs found for deployment 'dep-empty'.")
     );
 
-    let follow_err = weoc_cmd(&cfg_dir, tmp.path())
+    let follow_err = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "logs", "dep-empty", "--follow"])
         .output()
         .unwrap();
     assert!(!follow_err.status.success());
     assert!(String::from_utf8_lossy(&follow_err.stderr).contains("HTTP 403"));
 
-    let disc = weoc_cmd(&cfg_dir, tmp.path())
+    let disc = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "disconnect"])
         .output()
         .unwrap();
     assert!(disc.status.success());
     assert!(String::from_utf8_lossy(&disc.stdout).contains("Account disconnected."));
     assert!(!token_path.exists());
+}
+
+#[test]
+fn cli_flag_token_warns_on_stderr_and_atomic_save_leaves_no_temp_files() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+
+    let server = spawn_mock_server(2, |_idx, _req| {
+        (
+            200,
+            json!({
+                "authenticated": true,
+                "user": { "id": "u-sec", "email": "sec@weond.com", "name": "Sec", "provider": "github" }
+            })
+            .to_string(),
+        )
+    });
+
+    // Passing --token on CLI argv warns on stderr and atomically writes token.json with no leftover .tmp files.
+    let cli_flag_out = wec_cmd(&cfg_dir, &work_dir)
+        .args([
+            "--api",
+            &server.base_url,
+            "connect",
+            "--token",
+            "pat_cli_flag_secret",
+        ])
+        .output()
+        .unwrap();
+    assert!(cli_flag_out.status.success());
+    let flag_stderr = String::from_utf8_lossy(&cli_flag_out.stderr);
+    assert!(
+        flag_stderr.contains("Warning:") && flag_stderr.contains("--token"),
+        "expected stderr warning when --token passed on argv, got: {flag_stderr}"
+    );
+
+    let wec_dir = cfg_dir.join("wec");
+    let entries: Vec<String> = std::fs::read_dir(&wec_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(entries, vec!["token.json".to_string()]);
+
+    // Using WEOND_TOKEN env var does NOT emit the argv exposure warning.
+    let env_out = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_env_safe_secret")
+        .args(["--api", &server.base_url, "whoami"])
+        .output()
+        .unwrap();
+    assert!(env_out.status.success());
+    let env_stderr = String::from_utf8_lossy(&env_out.stderr);
+    assert!(
+        !env_stderr.contains("Warning:"),
+        "unexpected warning when using WEOND_TOKEN env var: {env_stderr}"
+    );
+}
+
+#[test]
+fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+
+    // 1. Test `wec update --check --json` against a local mock release server.
+    let update_server = spawn_mock_server(1, |_idx, _req| {
+        (
+            200,
+            json!({
+                "tag_name": "v1.3.0",
+                "html_url": "https://github.com/weondhq/cli/releases/tag/v1.3.0",
+                "assets": []
+            })
+            .to_string(),
+        )
+    });
+    let upd = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEC_UPDATE_URL", &update_server.base_url)
+        .env("WEC_ALLOW_INSECURE_TEST_UPDATE", "1")
+        .args(["--json", "update", "--check"])
+        .output()
+        .unwrap();
+    assert!(
+        upd.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&upd.stderr)
+    );
+    let upd_json: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
+    assert_eq!(upd_json["latestVersion"], "1.3.0");
+    assert_eq!(upd_json["updateAvailable"], true);
+    assert_eq!(upd_json["updated"], false);
+
+    // 2. Test deploy --branch, logs --follow auto-exit, logs --runtime, crons, domains rm/update, settings, region, workers with --json.
+    let api_server = spawn_mock_server(11, |idx, req| {
+        match idx {
+        // 0: POST /api/projects/my-app/deploy with branch
+        0 => {
+            assert!(req.body.contains("staging"));
+            (
+                200,
+                json!({
+                    "data": {
+                        "deploymentId": "dep-branch-1",
+                        "project": { "previewUrl": "https://my-app--staging.weond.app" }
+                    }
+                })
+                .to_string(),
+            )
+        }
+        // 1: GET /api/deployments/dep-branch-1/logs?limit=100 (terminal status -> exits --follow immediately)
+        1 => (
+            200,
+            json!({
+                "data": {
+                    "status": "ready",
+                    "logs": [{ "id": "1", "stream": "stdout", "message": "deployed", "createdAt": "2026-11-26T23:00:00Z" }]
+                }
+            })
+            .to_string(),
+        ),
+        // 2: GET /req/deployments/dep-branch-1/logs/runtime?limit=100
+        2 => (
+            200,
+            json!({
+                "status": "ok",
+                "mode": "cloudflare",
+                "logs": [{ "id": "rt-1", "stream": "stdout", "message": "server listening", "createdAt": "2026-11-26T23:00:01Z" }]
+            })
+            .to_string(),
+        ),
+        // 3: GET /api/projects (for crons list)
+        3 => (
+            200,
+            json!({
+                "data": {
+                    "projects": [{
+                        "id": "p-1",
+                        "slug": "my-app",
+                        "name": "My App",
+                        "workspaceId": "ws-1",
+                        "cfMode": "background_worker",
+                        "regionPolicy": "eu",
+                        "activeDeploymentId": "dep-branch-1"
+                    }]
+                }
+            })
+            .to_string(),
+        ),
+        // 4: POST /req CronJobs
+        4 => (
+            200,
+            json!({
+                "data": {
+                    "cronJobs": [{ "id": "c-1", "name": "nightly", "schedule": "0 0 * * *", "path": "/api/cron", "httpMethod": "GET", "enabled": true }]
+                }
+            })
+            .to_string(),
+        ),
+        // 5: POST /req UpdateDomain
+        5 => (
+            200,
+            json!({
+                "data": {
+                    "updateDomain": { "id": "d-1", "hostname": "app.example.com", "redirectStatus": 308 }
+                }
+            })
+            .to_string(),
+        ),
+        // 6: POST /req DeleteDomain
+        6 => (
+            200,
+            json!({ "data": { "deleteDomain": { "deleted": true } } }).to_string(),
+        ),
+        // 7: GET /api/projects (for region set)
+        7 => (
+            200,
+            json!({
+                "data": { "projects": [{ "id": "p-1", "slug": "my-app", "name": "My App", "workspaceId": "ws-1" }] }
+            })
+            .to_string(),
+        ),
+        // 8: POST /req UpdateProject (regionPolicy=eu)
+        8 => {
+            assert!(req.body.contains("\"regionPolicy\":\"eu\""));
+            (200, json!({ "data": { "updateProject": { "id": "p-1" } } }).to_string())
+        }
+        // 9: GET /api/projects (for settings set)
+        9 => (
+            200,
+            json!({
+                "data": { "projects": [{ "id": "p-1", "slug": "my-app", "name": "My App", "workspaceId": "ws-1" }] }
+            })
+            .to_string(),
+        ),
+        // 10: POST /req UpdateProject (containerLevel + releaseCommand)
+        10 => {
+            assert!(req.body.contains("level-core"));
+            assert!(req.body.contains("npm run migrate"));
+            (200, json!({ "data": { "updateProject": { "id": "p-1" } } }).to_string())
+        }
+        other => panic!("unexpected mock request #{other}"),
+    }
+    });
+
+    let dep = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "deploy",
+            "my-app",
+            "--branch",
+            "staging",
+        ])
+        .output()
+        .unwrap();
+    assert!(dep.status.success());
+    let dep_json: serde_json::Value = serde_json::from_slice(&dep.stdout).unwrap();
+    assert_eq!(dep_json["deploymentId"], "dep-branch-1");
+    assert_eq!(dep_json["branch"], "staging");
+
+    let follow_done = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "logs",
+            "dep-branch-1",
+            "--follow",
+        ])
+        .output()
+        .unwrap();
+    assert!(follow_done.status.success());
+    assert!(
+        String::from_utf8_lossy(&follow_done.stdout)
+            .contains("Deployment finished with status 'ready'")
+    );
+
+    let rt_logs = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "logs",
+            "dep-branch-1",
+            "--runtime",
+        ])
+        .output()
+        .unwrap();
+    assert!(rt_logs.status.success());
+    let rt_json: serde_json::Value = serde_json::from_slice(&rt_logs.stdout).unwrap();
+    assert_eq!(rt_json["logs"][0]["message"], "server listening");
+
+    let crons = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "crons",
+            "list",
+            "-p",
+            "my-app",
+        ])
+        .output()
+        .unwrap();
+    assert!(crons.status.success());
+    let crons_json: serde_json::Value = serde_json::from_slice(&crons.stdout).unwrap();
+    assert_eq!(crons_json["cronJobs"][0]["name"], "nightly");
+
+    let dom_upd = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "domains",
+            "update",
+            "d-1",
+            "--redirect-status",
+            "308",
+        ])
+        .output()
+        .unwrap();
+    assert!(dom_upd.status.success());
+
+    let dom_rm = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "domains",
+            "rm",
+            "d-1",
+        ])
+        .output()
+        .unwrap();
+    assert!(dom_rm.status.success());
+
+    let reg = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "region",
+            "set",
+            "eu",
+            "-p",
+            "my-app",
+        ])
+        .output()
+        .unwrap();
+    assert!(reg.status.success());
+
+    let set = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "settings",
+            "set",
+            "-p",
+            "my-app",
+            "--container-level",
+            "level-core",
+            "--release-command",
+            "npm run migrate",
+        ])
+        .output()
+        .unwrap();
+    assert!(set.status.success());
+}
+
+#[test]
+fn create_flow_auto_inspects_checks_slug_links_git_dir_and_streams_logs() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("repo-clone");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(work_dir.join(".git")).unwrap();
+    std::fs::write(
+        work_dir.join(".git").join("config"),
+        "[remote \"origin\"]\n\turl = https://github.com/weondhq/rocket-app.git\n",
+    )
+    .unwrap();
+
+    // Expected requests:
+    // 0: POST /req Workspaces
+    // 1: POST /req InspectRepo
+    // 2: GET /api/projects/slug-check?name=rocket-app -> taken
+    // 3: GET /api/projects/slug-check?name=rocket-app-weondh -> available
+    // 4: POST /api/projects/deploy -> 201 Created
+    // 5: GET /api/deployments/dep-init-1/logs?limit=100 -> building
+    // 6: GET /api/deployments/dep-init-1/logs?limit=50&after=1 -> ready
+    let server = spawn_mock_server(7, |idx, req| match idx {
+        0 => {
+            assert_eq!(req.method, "POST");
+            assert!(req.body.contains("\"Workspaces\""));
+            (
+                200,
+                json!({
+                    "data": {
+                        "workspaces": [{
+                            "id": "ws-acme",
+                            "publicId": "wsp_acme",
+                            "name": "Acme Team",
+                            "slug": "acme",
+                            "role": "owner",
+                            "projectCount": 1,
+                            "maxProjects": 25,
+                            "maxConcurrentBuilds": 3
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+        }
+        1 => {
+            assert_eq!(req.method, "POST");
+            assert!(req.body.contains("\"InspectRepo\""));
+            assert!(req.body.contains("weondhq/rocket-app"));
+            (
+                200,
+                json!({
+                    "data": {
+                        "inspectRepo": {
+                            "repoFullName": "weondhq/rocket-app",
+                            "defaultBranch": "main",
+                            "resolvedBranch": "main",
+                            "framework": "FastAPI",
+                            "runtime": "python",
+                            "recommendedTarget": "edge-containers",
+                            "mode": "service",
+                            "installCommand": "pip install -r requirements.txt",
+                            "buildCommand": "",
+                            "startCommand": "uvicorn main:app --host 0.0.0.0 --port 8080",
+                            "outputDir": "dist",
+                            "port": 8080,
+                            "basePath": ""
+                        }
+                    }
+                })
+                .to_string(),
+            )
+        }
+        2 => {
+            assert_eq!(req.method, "GET");
+            assert!(req.path.starts_with("/api/projects/slug-check?name="));
+            (
+                200,
+                json!({ "slug": "rocket-app", "status": "taken" }).to_string(),
+            )
+        }
+        3 => {
+            assert_eq!(req.method, "GET");
+            assert!(req.path.starts_with("/api/projects/slug-check?name="));
+            (
+                200,
+                json!({ "slug": "rocket-app-weondh", "status": "available" }).to_string(),
+            )
+        }
+        4 => {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.path, "/api/projects/deploy");
+            let payload: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(payload["workspaceId"], "ws-acme");
+            assert_eq!(payload["repoOwner"], "weondhq");
+            assert_eq!(payload["repoName"], "rocket-app");
+            assert_eq!(payload["projectName"], "rocket-app-weondh");
+            assert_eq!(payload["framework"], "FastAPI");
+            assert_eq!(payload["cfMode"], "containers");
+            assert_eq!(payload["port"], 8080);
+            assert_eq!(payload["envVars"]["API_MODE"], "live");
+            (
+                201,
+                json!({
+                    "ok": true,
+                    "project": {
+                        "id": "proj-rocket-1",
+                        "workspaceId": "ws-acme",
+                        "name": "rocket-app-weondh",
+                        "slug": "rocket-app-weondh",
+                        "primaryHost": "rocket-app-weondh.weond.app",
+                        "activeDeploymentId": "dep-init-1"
+                    },
+                    "previewUrl": "https://rocket-app-weondh.weond.app"
+                })
+                .to_string(),
+            )
+        }
+        5 => {
+            assert_eq!(req.method, "GET");
+            assert!(req.path.contains("/logs?limit=100"));
+            (
+                200,
+                json!({
+                    "data": {
+                        "status": "building",
+                        "logs": [{
+                            "id": "1",
+                            "stream": "stdout",
+                            "message": "Installing Python dependencies...",
+                            "createdAt": "2026-11-27T19:00:00Z"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+        }
+        6 => {
+            assert_eq!(req.method, "GET");
+            assert!(req.path.contains("after=1"));
+            (
+                200,
+                json!({
+                    "data": {
+                        "status": "ready",
+                        "logs": [{
+                            "id": "2",
+                            "stream": "stdout",
+                            "message": "Container image verified and live!",
+                            "createdAt": "2026-11-27T19:00:02Z"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+        }
+        _ => unreachable!(),
+    });
+
+    let out = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_create_123")
+        .args([
+            "--api",
+            &server.base_url,
+            "create",
+            "--repo",
+            "weondhq/rocket-app",
+            "-e",
+            "API_MODE=live",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        out.status.success(),
+        "wec create failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("FastAPI (python)"));
+    assert!(stdout.contains("containers (service)"));
+    assert!(stdout.contains("Installing Python dependencies..."));
+    assert!(stdout.contains("Container image verified and live!"));
+    assert!(stdout.contains("https://rocket-app-weondh.weond.app"));
+
+    // Verify .weond/project.json was auto-linked because .git/config matched weondhq/rocket-app!
+    let dot_project = work_dir.join(".weond").join("project.json");
+    assert!(dot_project.exists());
+    let linked_json: Value =
+        serde_json::from_str(&std::fs::read_to_string(&dot_project).unwrap()).unwrap();
+    assert_eq!(linked_json["projectSlug"], "rocket-app-weondh");
+    assert_eq!(linked_json["projectId"], "proj-rocket-1");
+}
+
+#[test]
+fn create_without_github_connection_prints_actionable_settings_message() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    let server = spawn_mock_server(1, |_idx, req| {
+        assert!(req.body.contains("\"GithubRepos\""));
+        (
+            401,
+            json!({
+                "errors": [{
+                    "message": "Connect your GitHub account to browse repositories.",
+                    "extensions": { "code": "github_not_connected", "status": 401 }
+                }]
+            })
+            .to_string(),
+        )
+    });
+
+    let out = wec_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_valid_user")
+        .args(["--api", &server.base_url, "init"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("Connect GitHub in your Weond Account Settings"));
+    assert!(!stderr.contains("session token is invalid"));
+}
+
+#[test]
+fn workspaces_usage_analytics_env_groups_plugins_and_projects_delete_flow() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(work_dir.join(".weond")).unwrap();
+    std::fs::write(
+        work_dir.join(".weond").join("project.json"),
+        r#"{"projectSlug":"my-app","projectId":"proj-1"}"#,
+    )
+    .unwrap();
+
+    let workspaces_payload = json!({
+        "data": {
+            "workspaces": [
+                { "id": "ws-1", "publicId": "wsp_1", "name": "Personal", "slug": "personal", "role": "owner", "projectCount": 1, "maxProjects": 5, "maxConcurrentBuilds": 1 },
+                { "id": "ws-2", "publicId": "wsp_2", "name": "Studio", "slug": "studio", "role": "admin", "projectCount": 3, "maxProjects": 25, "maxConcurrentBuilds": 3 }
+            ]
+        }
+    })
+    .to_string();
+
+    let projects_payload = json!({
+        "data": {
+            "projects": [
+                { "id": "proj-1", "workspaceId": "ws-2", "name": "My App", "slug": "my-app", "repoFullName": "studio/my-app", "status": "ready", "previewUrl": "https://my-app.weond.app" }
+            ]
+        }
+    })
+    .to_string();
+
+    let env_groups_payload = json!({
+        "groups": [{
+            "id": "evg_shared_1",
+            "workspaceId": "ws-2",
+            "name": "shared-db",
+            "description": "Shared database credentials",
+            "variables": [{ "key": "DATABASE_URL", "environments": ["production", "preview"], "updatedAt": "2026-11-27T00:00:00Z" }],
+            "linkedProjectIds": ["proj-1"],
+            "createdAt": "2026-11-27T00:00:00Z",
+            "updatedAt": "2026-11-27T00:00:00Z"
+        }],
+        "canManage": true,
+        "role": "admin"
+    })
+    .to_string();
+
+    // Sequence of calls across commands:
+    // 1. workspaces use studio -> POST /req Workspaces (1)
+    // 2. workspaces list -> POST /req Workspaces (1)
+    // 3. usage -> POST /req Workspaces, GET /api/payouts/subscription, GET /api/payouts/credits, POST /req WorkspaceUsage (4)
+    // 4. analytics --window 7d -> GET /api/projects, POST /req ProjectAnalytics, POST /req ProjectUptime (3)
+    // 5. env-groups list -> POST /req Workspaces, GET /api/env-groups (2)
+    // 6. env-groups get shared-db -> POST /req Workspaces, GET /api/env-groups (2)
+    // 7. env-groups link shared-db -> GET /api/projects, GET /api/env-groups, POST /api/env-groups/evg_shared_1/projects (3)
+    // 8. env-groups unlink shared-db -> GET /api/projects, GET /api/env-groups, DELETE /api/env-groups/evg_shared_1/projects/proj-1 (3)
+    // 9. plugins list -> POST /req Workspaces, GET /api/plugins/catalog (2)
+    // 10. projects delete my-app --yes -> GET /api/projects, POST /req DeleteProject (2)
+    // Total = 23 requests
+    let server = spawn_mock_server(23, move |_idx, req| {
+        if req.method == "GET" && req.path == "/api/projects" {
+            return (200, projects_payload.clone());
+        }
+        if req.method == "GET" && req.path.starts_with("/api/payouts/subscription") {
+            assert!(req.path.contains("ws%2D2") || req.path.contains("ws-2"));
+            return (
+                200,
+                json!({
+                    "workspaceId": "ws-2",
+                    "plan": "pro",
+                    "billingCycle": "monthly",
+                    "status": "active",
+                    "paygEnabled": true,
+                    "paygSpendCapCents": 5000,
+                    "creditBalanceCents": 1500
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/payouts/credits") {
+            return (
+                200,
+                json!({
+                    "workspaceId": "ws-2",
+                    "balanceCents": 1500,
+                    "lifetimePurchasedCents": 2000,
+                    "lifetimeUsedCents": 500,
+                    "entries": []
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/env-groups?") {
+            return (200, env_groups_payload.clone());
+        }
+        if req.method == "POST"
+            && req.path.contains("/api/env-groups/")
+            && req.path.ends_with("/projects")
+        {
+            let b: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(b["mode"], "add");
+            assert_eq!(b["projectIds"], json!(["proj-1"]));
+            return (
+                200,
+                json!({ "ok": true, "linkedProjectIds": ["proj-1"] }).to_string(),
+            );
+        }
+        if req.method == "DELETE" && req.path.contains("/api/env-groups/") {
+            return (200, json!({ "ok": true }).to_string());
+        }
+        if req.method == "GET" && req.path.starts_with("/api/plugins/catalog") {
+            return (
+                200,
+                json!({
+                    "catalog": [{ "id": "supabase", "name": "Supabase", "category": "database" }],
+                    "connections": [{ "id": "conn_1", "provider": "supabase", "authMode": "oauth", "accountLabel": "studio-org" }],
+                    "bindings": [{ "id": "bind_1", "projectId": "proj-1", "projectName": "My App", "provider": "supabase", "resourceId": "sb_1", "resourceName": "prod-db", "environments": ["production"] }],
+                    "canManage": true
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            let op = body["operationName"].as_str().unwrap_or("");
+            match op {
+                "Workspaces" => return (200, workspaces_payload.clone()),
+                "WorkspaceUsage" => {
+                    assert_eq!(body["variables"]["workspaceId"], "ws-2");
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "usage": {
+                                    "workspaceId": "ws-2",
+                                    "plan": "pro",
+                                    "billingCycle": "monthly",
+                                    "projectsCount": 3,
+                                    "projectsLimit": 25,
+                                    "requestsCount": 120000,
+                                    "requestsLimit": 8000000,
+                                    "bandwidthBytes": 1073741824i64,
+                                    "bandwidthLimitBytes": 1099511627776i64,
+                                    "buildMinutes": 42,
+                                    "buildMinutesLimit": 2000,
+                                    "domainsCount": 1,
+                                    "domainsLimit": 12,
+                                    "seatsUsed": 2,
+                                    "seatsLimit": 3,
+                                    "containerRamGibHours": 12.5,
+                                    "containerRamLimitGibHours": 320,
+                                    "containerCpuVcpuHours": 1.25,
+                                    "containerCpuLimitVcpuHours": 20
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "ProjectAnalytics" => {
+                    assert_eq!(body["variables"]["projectId"], "proj-1");
+                    assert_eq!(body["variables"]["range"], "7d");
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "projectAnalytics": {
+                                    "projectId": "proj-1",
+                                    "range": "7d",
+                                    "requestsCount": 9800,
+                                    "bandwidthBytes": 5242880,
+                                    "errorRatePercent": 0.12,
+                                    "avgLatencyMs": 18.4,
+                                    "p95LatencyMs": 45.0,
+                                    "totalDeployments": 5,
+                                    "readyDeployments": 4,
+                                    "failedDeployments": 1,
+                                    "series": []
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "ProjectUptime" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "projectUptime": {
+                                    "projectId": "proj-1",
+                                    "status": "operational",
+                                    "uptimePercent": 99.98,
+                                    "checks": 1440,
+                                    "days": []
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "DeleteProject" => {
+                    assert_eq!(body["variables"]["id"], "proj-1");
+                    return (
+                        200,
+                        json!({ "data": { "deleteProject": { "deleted": true } } }).to_string(),
+                    );
+                }
+                other => panic!("unexpected GraphQL op: {other}"),
+            }
+        }
+        panic!("unexpected HTTP request: {} {}", req.method, req.path);
+    });
+
+    let run = |args: &[&str]| {
+        wec_cmd(&cfg_dir, &work_dir)
+            .env("WEOND_TOKEN", "pat_parity_test")
+            .arg("--api")
+            .arg(&server.base_url)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // 1. workspaces use studio
+    let ws_use = run(&["workspaces", "use", "studio"]);
+    assert!(ws_use.status.success());
+    assert!(cfg_dir.join("wec").join("config.json").exists());
+
+    // 2. workspaces list --json verifies ws-2 is now marked default
+    let ws_list = run(&["--json", "workspaces", "list"]);
+    assert!(ws_list.status.success());
+    let ws_json: Value = serde_json::from_slice(&ws_list.stdout).unwrap();
+    assert_eq!(ws_json["defaultWorkspaceId"], "ws-2");
+
+    // 3. usage uses saved default workspace ws-2 automatically
+    let usage_out = run(&["usage"]);
+    assert!(usage_out.status.success());
+    let usage_text = String::from_utf8_lossy(&usage_out.stdout);
+    assert!(usage_text.contains("pro (monthly, active)"));
+    assert!(usage_text.contains("$15.00"));
+    assert!(usage_text.contains("3 / 25"));
+
+    // 4. analytics uses .weond/project.json linked project with --window 7d
+    let an_out = run(&["analytics", "--window", "7d"]);
+    assert!(an_out.status.success());
+    let an_text = String::from_utf8_lossy(&an_out.stdout);
+    assert!(an_text.contains("9800"));
+    assert!(an_text.contains("99.98%"));
+
+    // 5..8. env-groups list / get / link / unlink
+    assert!(run(&["env-groups", "list"]).status.success());
+    let eg_get = run(&["env-groups", "get", "shared-db"]);
+    assert!(eg_get.status.success());
+    assert!(String::from_utf8_lossy(&eg_get.stdout).contains("DATABASE_URL"));
+    assert!(run(&["env-groups", "link", "shared-db"]).status.success());
+    assert!(run(&["env-groups", "unlink", "shared-db"]).status.success());
+
+    // 9. plugins list
+    let plug_out = run(&["plugins", "list"]);
+    assert!(plug_out.status.success());
+    let plug_text = String::from_utf8_lossy(&plug_out.stdout);
+    assert!(plug_text.contains("Supabase"));
+    assert!(plug_text.contains("prod-db"));
+
+    // 10. projects delete --yes
+    let del_out = run(&["--json", "projects", "delete", "my-app", "--yes"]);
+    assert!(del_out.status.success());
+    let del_json: Value = serde_json::from_slice(&del_out.stdout).unwrap();
+    assert_eq!(del_json["deleted"], true);
+}
+
+#[test]
+fn audit_whoami_connect_json_and_update_force_requires_checksums() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    let bin = env!("CARGO_BIN_EXE_wec");
+
+    // 1. whoami --json when not connected emits structured JSON
+    let out_unauth = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env_remove("WEOND_TOKEN")
+        .args(["--json", "whoami"])
+        .output()
+        .unwrap();
+    assert!(out_unauth.status.success());
+    let unauth_json: Value = serde_json::from_slice(&out_unauth.stdout).unwrap();
+    assert_eq!(unauth_json["authenticated"], false);
+    assert_eq!(unauth_json["reason"], "not_connected");
+
+    // 2. whoami --json on HTTP 401 emits structured JSON
+    let server = spawn_mock_server(2, |idx, req| match idx {
+        0 => {
+            assert_eq!(req.path, "/req/auth/me");
+            (401, json!({ "error": "expired" }).to_string())
+        }
+        1 => {
+            assert_eq!(req.path, "/req/auth/me");
+            (200, json!({ "authenticated": true }).to_string())
+        }
+        _ => unreachable!(),
+    });
+
+    let out_401 = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_API_URL", &server.base_url)
+        .env("WEOND_TOKEN", "bad-tok-12345678")
+        .args(["--json", "whoami"])
+        .output()
+        .unwrap();
+    assert!(out_401.status.success());
+    let json_401: Value = serde_json::from_slice(&out_401.stdout).unwrap();
+    assert_eq!(json_401["authenticated"], false);
+    assert_eq!(json_401["reason"], "unauthorized");
+
+    // 3. connect --token-stdin --json emits structured JSON
+    let mut child = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_API_URL", &server.base_url)
+        .env_remove("WEOND_TOKEN")
+        .args(["--json", "connect", "--token-stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(b"valid-tok-9876543210\n")
+        .unwrap();
+    let conn_out = child.wait_with_output().unwrap();
+    assert!(conn_out.status.success());
+    let conn_json: Value = serde_json::from_slice(&conn_out.stdout).unwrap();
+    assert_eq!(conn_json["connected"], true);
+    assert_eq!(conn_json["method"], "token");
+
+    // 4. update --force MUST NOT bypass missing checksums.txt
+    let arch = std::env::consts::ARCH;
+    let (os_part, ext) = match std::env::consts::OS {
+        "linux" => ("unknown-linux-gnu", "tar.gz"),
+        "macos" => ("apple-darwin", "tar.gz"),
+        "windows" => ("pc-windows-msvc", "zip"),
+        _ => ("unknown-linux-gnu", "tar.gz"),
+    };
+    let archive_name = format!("wec-{arch}-{os_part}.{ext}");
+    let update_server = spawn_mock_server(2, move |idx, req| match idx {
+        0 => {
+            assert_eq!(req.path, "/releases/latest");
+            let host = req.header("host").unwrap();
+            let download_url = format!("http://{host}/{archive_name}");
+            (
+                200,
+                json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/weondhq/cli/releases/tag/v9.9.9",
+                    "assets": [{
+                        "name": archive_name,
+                        "browser_download_url": download_url
+                    }]
+                })
+                .to_string(),
+            )
+        }
+        1 => (200, "fake-archive-bytes".to_string()),
+        _ => unreachable!(),
+    });
+
+    let upd_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env(
+            "WEC_UPDATE_URL",
+            format!("{}/releases/latest", update_server.base_url),
+        )
+        .env("WEC_ALLOW_INSECURE_TEST_UPDATE", "1")
+        .args(["update", "--force"])
+        .output()
+        .unwrap();
+    assert!(
+        !upd_out.status.success(),
+        "update --force must fail without checksums.txt"
+    );
+    let stderr = String::from_utf8_lossy(&upd_out.stderr);
+    assert!(
+        stderr.contains("checksums.txt"),
+        "expected checksums.txt error, got: {stderr}"
+    );
 }

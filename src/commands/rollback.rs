@@ -31,6 +31,13 @@ pub fn run(ctx: &Context, deployment_id: &str, project_slug: Option<&str>) -> Re
         .and_then(|v| v.as_str())
         .unwrap_or(clean_dep);
 
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "project": project.slug,
+            "activeDeploymentId": active_id,
+        }));
+    }
+
     println!(
         "Promoted deployment {} on project '{}' to production.",
         sanitize_terminal_text(active_id),

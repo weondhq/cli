@@ -64,7 +64,7 @@ pub fn resolve_token_from(
         Some(p) => load_token_from(p),
         None => load_token(),
     }
-    .context("not authenticated; run 'weoc connect' or set WEOND_TOKEN / --token")?;
+    .context("not authenticated; run 'wec connect' or set WEOND_TOKEN / --token")?;
 
     Ok(ResolvedAuth {
         access_token: Zeroizing::new(stored.access_token.clone()),
@@ -74,7 +74,99 @@ pub fn resolve_token_from(
 
 pub fn token_file_path() -> Result<PathBuf> {
     let base = dirs::config_dir().context("could not determine user configuration directory")?;
-    Ok(base.join("weoc").join("token.json"))
+    Ok(base.join("wec").join("token.json"))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CliConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workspace_slug: Option<String>,
+}
+
+pub fn config_file_path() -> Result<PathBuf> {
+    let base = dirs::config_dir().context("could not determine user configuration directory")?;
+    Ok(base.join("wec").join("config.json"))
+}
+
+pub fn load_cli_config() -> Result<CliConfig> {
+    let path = config_file_path()?;
+    load_cli_config_from(&path)
+}
+
+pub fn load_cli_config_from(path: &Path) -> Result<CliConfig> {
+    if !path.exists() {
+        return Ok(CliConfig::default());
+    }
+    let raw =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    if raw.trim().is_empty() {
+        return Ok(CliConfig::default());
+    }
+    serde_json::from_str(&raw)
+        .with_context(|| format!("malformed CLI config at {}", path.display()))
+}
+
+pub fn save_cli_config(cfg: &CliConfig) -> Result<()> {
+    let path = config_file_path()?;
+    save_cli_config_at(&path, cfg)
+}
+
+pub fn save_cli_config_at(path: &Path, cfg: &CliConfig) -> Result<()> {
+    let dir = path
+        .parent()
+        .context("config path has no parent directory")?;
+    fs::create_dir_all(dir)
+        .with_context(|| format!("failed to create config directory {}", dir.display()))?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("failed to set 0700 permissions on {}", dir.display()))?;
+    }
+
+    let mut payload = serde_json::to_vec_pretty(cfg).context("failed to serialize CLI config")?;
+    payload.push(b'\n');
+
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = dir.join(format!(".{file_name}.tmp.{pid}.{nanos}"));
+
+    let write_res = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to open {} for writing", tmp_path.display()))?;
+        file.write_all(&payload)
+            .with_context(|| format!("failed to write config to {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to flush {}", tmp_path.display()))?;
+        drop(file);
+        fs::rename(&tmp_path, path)
+            .with_context(|| format!("failed to atomically replace {}", path.display()))?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 pub fn save_token(token: &StoredToken) -> Result<()> {
@@ -99,30 +191,62 @@ pub fn save_token_at(path: &Path, token: &StoredToken) -> Result<()> {
     let payload =
         Zeroizing::new(serde_json::to_vec_pretty(token).context("failed to serialize token")?);
 
-    let mut opts = OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("token.json");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = dir.join(format!(".{file_name}.tmp.{pid}.{nanos}"));
+
+    let write_res = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to open {} for writing", tmp_path.display()))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .with_context(|| {
+                    format!(
+                        "failed to enforce 0600 permissions on {}",
+                        tmp_path.display()
+                    )
+                })?;
+        }
+
+        file.write_all(&payload)
+            .with_context(|| format!("failed to write token to {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to flush {}", tmp_path.display()))?;
+        drop(file);
+
+        fs::rename(&tmp_path, path).with_context(|| {
+            format!(
+                "failed to atomically replace {} with {}",
+                path.display(),
+                tmp_path.display()
+            )
+        })?;
+        Ok(())
+    })();
+
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
     }
-
-    let mut file = opts
-        .open(path)
-        .with_context(|| format!("failed to open {} for writing", path.display()))?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .with_context(|| format!("failed to enforce 0600 permissions on {}", path.display()))?;
-    }
-
-    file.write_all(&payload)
-        .with_context(|| format!("failed to write token to {}", path.display()))?;
-    file.sync_all()
-        .with_context(|| format!("failed to flush {}", path.display()))?;
-    Ok(())
+    write_res
 }
 
 pub fn load_token() -> Result<StoredToken> {
@@ -159,7 +283,7 @@ mod tests {
     #[test]
     fn saves_and_loads_token_with_strict_permissions() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("weoc").join("token.json");
+        let path = tmp.path().join("wec").join("token.json");
         let tok = StoredToken {
             access_token: "test_secret_token_1234567890".into(),
             token_type: "Bearer".into(),
@@ -199,7 +323,7 @@ mod tests {
     #[test]
     fn resolve_token_prefers_override_over_stored_file_without_persisting() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("weoc").join("token.json");
+        let path = tmp.path().join("wec").join("token.json");
         let tok = StoredToken {
             access_token: "stored_file_token".into(),
             token_type: "Bearer".into(),
@@ -228,5 +352,19 @@ mod tests {
 
         // Empty override must fail rather than falling back silently.
         assert!(resolve_token_from(Some("   "), Some(TokenSource::CliFlag), Some(&path)).is_err());
+    }
+
+    #[test]
+    fn saves_and_loads_cli_config_default_workspace() {
+        let tmp = tempdir().unwrap();
+        let path = tmp.path().join("wec").join("config.json");
+        assert_eq!(load_cli_config_from(&path).unwrap(), CliConfig::default());
+
+        let cfg = CliConfig {
+            default_workspace_id: Some("ws-123".into()),
+            default_workspace_slug: Some("acme".into()),
+        };
+        save_cli_config_at(&path, &cfg).unwrap();
+        assert_eq!(load_cli_config_from(&path).unwrap(), cfg);
     }
 }

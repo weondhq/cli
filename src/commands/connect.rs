@@ -3,6 +3,7 @@ use crate::config::{StoredToken, TokenSource, save_token};
 use crate::http::{build_client, read_bounded_body, verbose_log};
 use crate::sanitize::{is_safe_browser_url, mask_access_token, sanitize_terminal_text};
 use anyhow::{Context as _, Result, bail};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use std::io::Read;
@@ -67,20 +68,46 @@ pub fn run(ctx: &Context, token_stdin: bool) -> Result<()> {
         return connect_with_token(ctx, raw.trim());
     }
 
-    println!("Starting Weond CLI connection...");
+    if !ctx.json {
+        println!("Starting Weond CLI connection...");
+    }
     let device = request_device_code(ctx)?;
     let verification_url = if device.verification_url_complete.trim().is_empty() {
-        format!("{}?user_code={}", device.verification_uri, device.user_code)
+        let base_uri = device.verification_uri.trim();
+        let sep = if base_uri.contains('?') { '&' } else { '?' };
+        let encoded_code =
+            utf8_percent_encode(device.user_code.trim(), NON_ALPHANUMERIC).to_string();
+        format!("{base_uri}{sep}user_code={encoded_code}")
     } else {
-        device.verification_url_complete.clone()
+        device.verification_url_complete.trim().to_string()
     };
 
-    print_connection_info(&verification_url, &device.user_code, device.expires_in);
+    if ctx.json {
+        eprintln!(
+            "Authorize Weond CLI at {} with code {}",
+            sanitize_terminal_text(&verification_url),
+            sanitize_terminal_text(&device.user_code)
+        );
+    } else {
+        print_connection_info(&verification_url, &device.user_code, device.expires_in);
+    }
     open_browser(&verification_url, &ctx.api_base, ctx.verbose);
 
-    println!("\nWaiting for authorization... (Press Ctrl+C to cancel)");
+    if !ctx.json {
+        println!("\nWaiting for authorization... (Press Ctrl+C to cancel)");
+    }
     let token = poll_for_token(ctx, &device)?;
     save_token(&token)?;
+
+    if ctx.json {
+        return ctx.print_json(&serde_json::json!({
+            "connected": true,
+            "method": "device_code",
+            "tokenType": token.token_type,
+            "expiresIn": token.expires_in,
+            "accessToken": mask_access_token(&token.access_token),
+        }));
+    }
 
     println!("\nConnected successfully.");
     println!("  Access token: {}", mask_access_token(&token.access_token));
@@ -139,6 +166,15 @@ fn connect_with_token(ctx: &Context, raw_token: &str) -> Result<()> {
     };
     save_token(&token)?;
 
+    if ctx.json {
+        return ctx.print_json(&serde_json::json!({
+            "connected": true,
+            "method": "token",
+            "tokenType": token.token_type,
+            "accessToken": mask_access_token(&token.access_token),
+        }));
+    }
+
     println!("Connected successfully using API token.");
     println!("  Access token: {}", mask_access_token(&token.access_token));
     Ok(())
@@ -187,6 +223,7 @@ fn print_connection_info(verification_url: &str, user_code: &str, expires_in: u6
 }
 
 fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
+    let trimmed_url = raw_url.trim();
     if !is_safe_browser_url(raw_url, api_base) {
         if verbose {
             eprintln!("  Refusing to auto-open untrusted or non-HTTPS verification URL.");
@@ -196,7 +233,7 @@ fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
 
     #[cfg(target_os = "linux")]
     let res = Command::new("xdg-open")
-        .arg(raw_url)
+        .arg(trimmed_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -204,7 +241,7 @@ fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
 
     #[cfg(target_os = "macos")]
     let res = Command::new("open")
-        .arg(raw_url)
+        .arg(trimmed_url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -212,7 +249,7 @@ fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
 
     #[cfg(target_os = "windows")]
     let res = Command::new("rundll32")
-        .args(["url.dll,FileProtocolHandler", raw_url])
+        .args(["url.dll,FileProtocolHandler", trimmed_url])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -240,7 +277,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
     loop {
         thread::sleep(interval);
         if Instant::now() >= deadline {
-            bail!("verification code expired; run 'weoc connect' again");
+            bail!("verification code expired; run 'wec connect' again");
         }
 
         let payload = serde_json::json!({
@@ -272,7 +309,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
                     continue;
                 }
                 "expired_token" => {
-                    bail!("verification code expired; run 'weoc connect' again");
+                    bail!("verification code expired; run 'wec connect' again");
                 }
                 other => {
                     bail!("authorization failed: {}", sanitize_terminal_text(other));

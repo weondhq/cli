@@ -1,4 +1,10 @@
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+use zeroize::Zeroizing;
+
+fn parse_zeroizing_string(raw: &str) -> Result<Zeroizing<String>, std::convert::Infallible> {
+    Ok(Zeroizing::new(raw.to_string()))
+}
 
 pub const DEFAULT_API_BASE_URL: &str = "https://api.weond.com";
 
@@ -19,12 +25,165 @@ impl EnvTarget {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum RegionPolicy {
+    Global,
+    Eu,
+    Us,
+}
+
+impl RegionPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Eu => "eu",
+            Self::Us => "us",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum EdgeModeArg {
+    Pages,
+    Workers,
+    Containers,
+    #[value(name = "background_worker", alias = "background-worker")]
+    BackgroundWorker,
+}
+
+impl EdgeModeArg {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pages => "pages",
+            Self::Workers => "workers",
+            Self::Containers => "containers",
+            Self::BackgroundWorker => "background_worker",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CronHttpMethod {
+    #[value(name = "GET", alias = "get")]
+    Get,
+    #[value(name = "POST", alias = "post")]
+    Post,
+}
+
+impl CronHttpMethod {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Get => "GET",
+            Self::Post => "POST",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AnalyticsWindow {
+    #[value(name = "24h")]
+    Hours24,
+    #[value(name = "7d")]
+    Days7,
+    #[value(name = "30d")]
+    Days30,
+}
+
+impl AnalyticsWindow {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hours24 => "24h",
+            Self::Days7 => "7d",
+            Self::Days30 => "30d",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Args)]
+pub struct CreateArgs {
+    /// GitHub repository in owner/name format (omit to launch interactive repo picker)
+    #[arg(short, long)]
+    pub repo: Option<String>,
+
+    /// Desired project name / subdomain slug (defaults to normalized repository name)
+    #[arg(short, long)]
+    pub name: Option<String>,
+
+    /// Production Git branch (defaults to repository default branch)
+    #[arg(short, long)]
+    pub branch: Option<String>,
+
+    /// Target workspace ID or slug (defaults to saved CLI workspace or primary workspace)
+    #[arg(short, long)]
+    pub workspace: Option<String>,
+
+    /// Optional repository root directory for monorepos (defaults to ".")
+    #[arg(long)]
+    pub root_dir: Option<String>,
+
+    /// Optional framework override (auto-detected via InspectRepo when omitted)
+    #[arg(long)]
+    pub framework: Option<String>,
+
+    /// Execution mode override (pages, workers, containers, background_worker)
+    #[arg(long = "mode", visible_alias = "cf-mode", value_enum)]
+    pub mode: Option<EdgeModeArg>,
+
+    /// Optional install command override
+    #[arg(long)]
+    pub install_command: Option<String>,
+
+    /// Optional build command override
+    #[arg(long)]
+    pub build_command: Option<String>,
+
+    /// Optional start command override
+    #[arg(long)]
+    pub start_command: Option<String>,
+
+    /// Optional pre-deploy release command
+    #[arg(long)]
+    pub release_command: Option<String>,
+
+    /// Optional build output directory override
+    #[arg(long)]
+    pub output_dir: Option<String>,
+
+    /// Optional container port override (1..=65535, or 0 for background_worker)
+    #[arg(long)]
+    pub port: Option<u16>,
+
+    /// Optional Cloudflare region policy (global, eu, us)
+    #[arg(long, value_enum)]
+    pub region: Option<RegionPolicy>,
+
+    /// Optional Edge Container compute level (e.g. level-nano, level-core)
+    #[arg(long)]
+    pub container_level: Option<String>,
+
+    /// Initial environment variables in KEY=VALUE format (repeatable)
+    #[arg(short = 'e', long = "env")]
+    pub env: Vec<String>,
+
+    /// Load initial environment variables from a .env-style file (KEY=VALUE per line)
+    #[arg(long = "env-file")]
+    pub env_file: Option<PathBuf>,
+
+    /// Always write .weond/project.json in the current directory
+    #[arg(long, default_value_t = false)]
+    pub link: bool,
+
+    /// Return immediately after dispatching the build instead of streaming live build logs
+    #[arg(long, default_value_t = false)]
+    pub no_wait: bool,
+}
+
 #[derive(Debug, Parser)]
 #[command(
-    name = "weoc",
+    name = "wec",
     version,
     about = "Weond CLI — Manage deployments, projects, and logs from your terminal",
-    long_about = "Official Weond CLI for authenticating via Device Code Flow or Personal Access Tokens (WEOND_TOKEN / --token), linking local directories, listing projects, triggering or rolling back deployments, managing environment variables and custom domains, and streaming deployment logs."
+    long_about = "Official Weond CLI for authenticating via Device Code Flow or Personal Access Tokens (WEOND_TOKEN / --token), linking local directories, listing projects, triggering or rolling back deployments, managing environment variables, custom domains, cron jobs, background workers, runtime settings, region policies, self-updating, and streaming build/runtime logs."
 )]
 pub struct Cli {
     /// Control plane API base URL (https:// required for remote hosts)
@@ -32,8 +191,12 @@ pub struct Cli {
     pub api: String,
 
     /// Personal Access Token or API bearer token (overrides stored credentials without saving to disk)
-    #[arg(long, global = true, env = "WEOND_TOKEN", hide_env_values = true)]
-    pub token: Option<String>,
+    #[arg(long, global = true, env = "WEOND_TOKEN", hide_env_values = true, value_parser = parse_zeroizing_string)]
+    pub token: Option<Zeroizing<String>>,
+
+    /// Output machine-readable JSON instead of human-formatted text
+    #[arg(long, global = true, default_value_t = false)]
+    pub json: bool,
 
     /// Enable verbose diagnostic output
     #[arg(short, long, global = true, default_value_t = false)]
@@ -55,6 +218,18 @@ pub enum Command {
     /// Show the currently connected account
     Whoami,
 
+    /// Interactively select a GitHub repository, auto-detect framework settings, and deploy a new project
+    Create(CreateArgs),
+
+    /// Initialize and deploy a new Weond project (alias for 'wec create')
+    Init(CreateArgs),
+
+    /// Manage workspaces and set the default workspace
+    Workspaces {
+        #[command(subcommand)]
+        command: Option<WorkspacesCommand>,
+    },
+
     /// Manage workspace projects
     Projects {
         #[command(subcommand)]
@@ -71,6 +246,10 @@ pub enum Command {
     Deploy {
         /// Project slug to deploy (defaults to linked project in .weond.json)
         slug: Option<String>,
+
+        /// Git branch to deploy (defaults to the project's production branch)
+        #[arg(short, long)]
+        branch: Option<String>,
     },
 
     /// Roll back or promote a completed deployment to production
@@ -95,18 +274,90 @@ pub enum Command {
         command: DomainsCommand,
     },
 
-    /// View or stream deployment logs
-    Logs {
-        /// Deployment ID to inspect
-        deployment_id: String,
+    /// Manage scheduled 5-field UTC cron jobs
+    Crons {
+        #[command(subcommand)]
+        command: CronsCommand,
+    },
 
-        /// Stream live logs until interrupted
+    /// Manage always-on portless background workers
+    Workers {
+        #[command(subcommand)]
+        command: WorkersCommand,
+    },
+
+    /// View or update project runtime and container settings
+    Settings {
+        #[command(subcommand)]
+        command: SettingsCommand,
+    },
+
+    /// View or update Cloudflare region pinning policy (global, eu, us)
+    Region {
+        #[command(subcommand)]
+        command: RegionCommand,
+    },
+
+    /// Show workspace subscription plan, credits, quotas, and cycle metering
+    Usage {
+        /// Workspace ID or slug (defaults to saved CLI workspace or primary workspace)
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+
+    /// Show edge traffic analytics, latency, error rate, and 90-day uptime for a project
+    Analytics {
+        /// Project slug or ID (defaults to linked project)
+        project: Option<String>,
+
+        /// Time window for analytics aggregation (24h, 7d, 30d)
+        #[arg(short, long, value_enum, default_value_t = AnalyticsWindow::Hours24)]
+        window: AnalyticsWindow,
+    },
+
+    /// Manage shared workspace environment variable groups
+    EnvGroups {
+        #[command(subcommand)]
+        command: EnvGroupsCommand,
+    },
+
+    /// Inspect workspace plugins, active connections, and project bindings
+    Plugins {
+        #[command(subcommand)]
+        command: Option<PluginsCommand>,
+    },
+
+    /// View or stream deployment build or runtime logs (accepts deployment ID or project slug)
+    Logs {
+        /// Deployment ID or project slug to inspect
+        target: String,
+
+        /// Stream live logs until deployment completes or interrupted
         #[arg(short, long, default_value_t = false)]
         follow: bool,
+
+        /// Fetch runtime logs instead of build logs
+        #[arg(long, default_value_t = false)]
+        runtime: bool,
+
+        /// Optional RFC3339/ISO-8601 timestamp lower bound (used with --runtime)
+        #[arg(long)]
+        since: Option<String>,
 
         /// Maximum number of initial log entries to display (1..=500)
         #[arg(short = 'n', long, default_value_t = 100, value_parser = clap::value_parser!(u16).range(1..=500))]
         limit: u16,
+    },
+
+    /// Check for a newer wec CLI release and update the local binary in place
+    Update {
+        /// Only check if a newer version is available without installing
+        #[arg(long, default_value_t = false)]
+        check: bool,
+
+        /// Reinstall even if the current version is already up to date
+        #[arg(long, default_value_t = false)]
+        force: bool,
     },
 
     /// Revoke the current CLI session and delete local credentials
@@ -114,9 +365,89 @@ pub enum Command {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)]
 pub enum ProjectsCommand {
     /// List workspace projects
     List,
+    /// Interactively or non-interactively create and deploy a new project
+    Create(CreateArgs),
+    /// Permanently delete a project
+    #[command(visible_alias = "rm")]
+    Delete {
+        /// Project slug or ID to delete
+        project: String,
+        /// Skip interactive confirmation prompt
+        #[arg(short, long, default_value_t = false)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkspacesCommand {
+    /// List accessible workspaces
+    List,
+    /// Set the default workspace in local CLI config
+    Use {
+        /// Workspace ID or slug
+        target: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum EnvGroupsCommand {
+    /// List shared environment groups in a workspace
+    List {
+        /// Workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+    /// Inspect variables and linked projects for an environment group
+    Get {
+        /// Environment group ID or name
+        group: String,
+        /// Workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+    /// Link a shared environment group to a project
+    Link {
+        /// Environment group ID or name
+        group: String,
+        /// Optional positional project slug or ID
+        project_pos: Option<String>,
+        /// Project slug or ID (defaults to linked project)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+    /// Unlink a shared environment group from a project
+    Unlink {
+        /// Environment group ID or name
+        group: String,
+        /// Optional positional project slug or ID
+        project_pos: Option<String>,
+        /// Project slug or ID (defaults to linked project)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum PluginsCommand {
+    /// List available workspace plugins, connections, and project bindings
+    List {
+        /// Filter bindings by project slug or ID
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -134,8 +465,15 @@ pub enum EnvCommand {
     Set {
         /// Environment variable key (e.g. API_URL)
         key: String,
-        /// Environment variable value
-        value: String,
+        /// Environment variable value (omit when using --value-stdin)
+        #[arg(
+            required_unless_present = "value_stdin",
+            conflicts_with = "value_stdin"
+        )]
+        value: Option<String>,
+        /// Read environment variable value from standard input (avoids exposing secrets on argv)
+        #[arg(long, default_value_t = false)]
+        value_stdin: bool,
         /// Project slug (defaults to linked project in .weond.json)
         #[arg(short, long)]
         project: Option<String>,
@@ -174,8 +512,174 @@ pub enum DomainsCommand {
     },
     /// Trigger DNS and TLS verification for a domain ID
     Verify {
-        /// Domain ID returned by 'weoc domains list' or 'weoc domains add'
+        /// Domain ID returned by 'wec domains list' or 'wec domains add'
         domain_id: String,
+    },
+    /// Update domain routing, branch pinning, or redirect target
+    Update {
+        /// Domain ID (or alias:<projectId>)
+        domain_id: String,
+        /// Target deployment environment (production or preview)
+        #[arg(long)]
+        environment: Option<String>,
+        /// Pin preview domain to a specific Git branch
+        #[arg(long)]
+        branch: Option<String>,
+        /// Redirect target hostname (pass empty string to clear)
+        #[arg(long)]
+        redirect_target: Option<String>,
+        /// Redirect HTTP status code (307 or 308)
+        #[arg(long)]
+        redirect_status: Option<u16>,
+    },
+    /// Remove a custom domain by ID
+    Rm {
+        /// Domain ID to delete
+        domain_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CronsCommand {
+    /// List scheduled cron jobs for a project
+    List {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Create a new 5-field UTC cron job
+    Add {
+        /// Cron job display name
+        name: String,
+        /// 5-field UTC cron expression (e.g. "*/15 * * * *")
+        schedule: String,
+        /// HTTP path starting with "/" (e.g. "/api/cron")
+        path: String,
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// HTTP method (GET or POST)
+        #[arg(long, value_enum, default_value_t = CronHttpMethod::Get)]
+        method: CronHttpMethod,
+        /// Maximum retry attempts on failure (0..=5)
+        #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
+        retries: u8,
+        /// Generate an HMAC signing secret (printed once on creation)
+        #[arg(long, default_value_t = false)]
+        generate_secret: bool,
+    },
+    /// Delete a cron job by ID
+    Rm {
+        /// Cron job ID to delete
+        cron_id: String,
+    },
+    /// Enable or disable a cron job
+    Toggle {
+        /// Cron job ID
+        cron_id: String,
+        /// Enable the cron job
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Disable the cron job
+        #[arg(long, conflicts_with = "enable")]
+        disable: bool,
+    },
+    /// Trigger a cron job immediately
+    Run {
+        /// Cron job ID to run now
+        cron_id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum WorkersCommand {
+    /// List background_worker projects across your workspaces
+    List,
+    /// Show background worker status and runtime configuration for a project
+    Status {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Switch a project to portless always-on background_worker mode
+    Enable {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Optional start command for the worker process
+        #[arg(long)]
+        start_command: Option<String>,
+    },
+    /// Switch a background worker back to standard HTTP containers mode
+    Disable {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// HTTP container port to restore (1..=65535)
+        #[arg(long, default_value_t = 8080, value_parser = clap::value_parser!(u16).range(1..=65535))]
+        port: u16,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SettingsCommand {
+    /// Show current runtime, build, and edge settings for a project
+    Get {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Update project runtime, container, and build settings
+    Set {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Edge Container compute level (level-nano, level-spark, level-core, level-pulse, level-surge, level-apex)
+        #[arg(long)]
+        container_level: Option<String>,
+        /// Listening port (1..=65535, or 0 for background_worker)
+        #[arg(long)]
+        port: Option<u16>,
+        /// HTTP healthcheck path starting with "/"
+        #[arg(long)]
+        healthcheck_path: Option<String>,
+        /// Pre-deploy release command (pass empty string to clear)
+        #[arg(long)]
+        release_command: Option<String>,
+        /// Execution mode (pages, workers, containers, background_worker)
+        #[arg(long, value_enum)]
+        cf_mode: Option<EdgeModeArg>,
+        /// Start command override (pass empty string to clear)
+        #[arg(long)]
+        start_command: Option<String>,
+        /// Build command override (pass empty string to clear)
+        #[arg(long)]
+        build_command: Option<String>,
+        /// Install command override (pass empty string to clear)
+        #[arg(long)]
+        install_command: Option<String>,
+        /// Production Git branch
+        #[arg(long)]
+        branch: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RegionCommand {
+    /// Show current Cloudflare region policy for a project
+    Get {
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
+    },
+    /// Set Cloudflare region policy for a project (global, eu, us)
+    Set {
+        /// Target region policy
+        #[arg(value_enum)]
+        policy: RegionPolicy,
+        /// Project slug (defaults to linked project in .weond.json)
+        #[arg(short, long)]
+        project: Option<String>,
     },
 }
 
@@ -190,20 +694,24 @@ mod tests {
     }
 
     #[test]
-    fn parses_global_token_and_connect_token_stdin() {
-        let cli = Cli::try_parse_from(["weoc", "--token", "pat_abc", "whoami"]).unwrap();
-        assert_eq!(cli.token.as_deref(), Some("pat_abc"));
+    fn parses_global_token_json_and_connect_token_stdin() {
+        let cli = Cli::try_parse_from(["wec", "--json", "--token", "pat_abc", "whoami"]).unwrap();
+        assert!(cli.json);
+        assert_eq!(cli.token.as_deref().map(String::as_str), Some("pat_abc"));
         assert!(matches!(cli.command, Command::Whoami));
 
         let connect_tok =
-            Cli::try_parse_from(["weoc", "connect", "--token", "pat_save_123"]).unwrap();
-        assert_eq!(connect_tok.token.as_deref(), Some("pat_save_123"));
+            Cli::try_parse_from(["wec", "connect", "--token", "pat_save_123"]).unwrap();
+        assert_eq!(
+            connect_tok.token.as_deref().map(String::as_str),
+            Some("pat_save_123")
+        );
         assert!(matches!(
             connect_tok.command,
             Command::Connect { token_stdin: false }
         ));
 
-        let connect_stdin = Cli::try_parse_from(["weoc", "connect", "--token-stdin"]).unwrap();
+        let connect_stdin = Cli::try_parse_from(["wec", "connect", "--token-stdin"]).unwrap();
         assert!(matches!(
             connect_stdin.command,
             Command::Connect { token_stdin: true }
@@ -211,9 +719,98 @@ mod tests {
     }
 
     #[test]
+    fn parses_new_subcommands_and_flags() {
+        let dep = Cli::try_parse_from(["wec", "deploy", "my-app", "--branch", "staging"]).unwrap();
+        assert!(matches!(
+            dep.command,
+            Command::Deploy {
+                slug: Some(_),
+                branch: Some(_)
+            }
+        ));
+
+        let rt_logs = Cli::try_parse_from([
+            "wec",
+            "logs",
+            "my-app",
+            "--runtime",
+            "--since",
+            "2026-11-26T00:00:00Z",
+            "-n",
+            "50",
+        ])
+        .unwrap();
+        assert!(matches!(
+            rt_logs.command,
+            Command::Logs {
+                runtime: true,
+                limit: 50,
+                ..
+            }
+        ));
+
+        assert!(Cli::try_parse_from(["wec", "crons", "list", "-p", "my-app"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["wec", "crons", "add", "nightly", "0 0 * * *", "/api/cron"])
+                .is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "domains", "rm", "dom-1"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "wec",
+                "domains",
+                "update",
+                "dom-1",
+                "--redirect-status",
+                "308"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "workers", "status", "-p", "my-worker"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "wec",
+                "settings",
+                "set",
+                "-p",
+                "my-app",
+                "--container-level",
+                "level-core",
+                "--release-command",
+                "npm run migrate"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "region", "set", "eu", "-p", "my-app"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "update", "--check"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "create", "--repo", "acme/web", "--no-wait"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["wec", "init", "--repo", "acme/api", "--mode", "containers"])
+                .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["wec", "projects", "create", "--repo", "acme/worker"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "projects", "delete", "my-app", "--yes"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "workspaces", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "workspaces", "use", "acme"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "usage", "--workspace", "acme"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "analytics", "my-app", "--window", "7d"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "env-groups", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "env-groups", "get", "shared"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["wec", "env-groups", "link", "shared", "-p", "my-app"]).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["wec", "env-groups", "unlink", "shared", "-p", "my-app"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "plugins", "list", "-p", "my-app"]).is_ok());
+    }
+
+    #[test]
     fn parses_env_target_and_validates_logs_limit_bounds() {
         let env_set = Cli::try_parse_from([
-            "weoc", "env", "set", "API_KEY", "val", "-p", "my-app", "-e", "preview",
+            "wec", "env", "set", "API_KEY", "val", "-p", "my-app", "-e", "preview",
         ])
         .unwrap();
         match env_set.command {
@@ -222,21 +819,23 @@ mod tests {
                     EnvCommand::Set {
                         key,
                         value,
+                        value_stdin,
                         project,
                         env,
                     },
             } => {
                 assert_eq!(key, "API_KEY");
-                assert_eq!(value, "val");
+                assert_eq!(value.as_deref(), Some("val"));
+                assert!(!value_stdin);
                 assert_eq!(project.as_deref(), Some("my-app"));
                 assert_eq!(env, Some(EnvTarget::Preview));
             }
             other => panic!("unexpected parsed command: {other:?}"),
         }
 
-        assert!(Cli::try_parse_from(["weoc", "logs", "dep-1", "-n", "1"]).is_ok());
-        assert!(Cli::try_parse_from(["weoc", "logs", "dep-1", "-n", "500"]).is_ok());
-        assert!(Cli::try_parse_from(["weoc", "logs", "dep-1", "-n", "0"]).is_err());
-        assert!(Cli::try_parse_from(["weoc", "logs", "dep-1", "-n", "501"]).is_err());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "500"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "501"]).is_err());
     }
 }

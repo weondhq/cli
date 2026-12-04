@@ -6,17 +6,23 @@ use std::time::Duration;
 use url::Url;
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
-pub const USER_AGENT: &str = concat!("weoc/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("wec/", env!("CARGO_PKG_VERSION"));
 
 /// Validates the control plane API base URL.
 /// Enforces HTTPS for all remote hosts, allows HTTP only for loopback development,
 /// and forbids embedded credentials.
 pub fn validate_api_base_url(raw: &str) -> Result<String> {
     let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.contains('?') || trimmed.contains('#') {
+        bail!("API URL must not contain query parameters or fragments");
+    }
     let parsed = Url::parse(trimmed).with_context(|| format!("invalid API URL {raw:?}"))?;
 
     if !parsed.username().is_empty() || parsed.password().is_some() {
         bail!("API URL must not contain embedded credentials");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        bail!("API URL must not contain query parameters or fragments");
     }
     let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
         bail!("API URL must include a valid host");
@@ -95,7 +101,42 @@ pub fn graphql_request(
     );
     let body = read_bounded_body(resp)?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weoc connect' or check WEOND_TOKEN");
+        if let Ok(parsed_err) = serde_json::from_slice::<serde_json::Value>(&body) {
+            let gql_code = parsed_err
+                .get("errors")
+                .and_then(|e| e.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|first| first.get("extensions"))
+                .and_then(|ext| ext.get("code"))
+                .and_then(|c| c.as_str());
+            let rest_code = parsed_err
+                .get("error")
+                .and_then(|e| e.get("code"))
+                .and_then(|c| c.as_str());
+            if matches!(
+                gql_code.or(rest_code),
+                Some("github_not_connected" | "github_reauth_required" | "gitlab_reauth_required")
+            ) {
+                let detail = parsed_err
+                    .get("errors")
+                    .and_then(|e| e.as_array())
+                    .and_then(|arr| arr.first())
+                    .and_then(|first| first.get("message"))
+                    .and_then(|m| m.as_str())
+                    .or_else(|| {
+                        parsed_err
+                            .get("error")
+                            .and_then(|e| e.get("message"))
+                            .and_then(|m| m.as_str())
+                    })
+                    .unwrap_or("Connect your GitHub account to continue.");
+                bail!(
+                    "{} Connect GitHub in your Weond Account Settings (https://app.weond.com/settings) and try again.",
+                    crate::sanitize::sanitize_terminal_text(detail)
+                );
+            }
+        }
+        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&body)

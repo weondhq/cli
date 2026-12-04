@@ -2,8 +2,10 @@ use crate::cli::EnvTarget;
 use crate::commands::{Context, resolve_project};
 use crate::http::graphql_request;
 use crate::sanitize::sanitize_terminal_text;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde_json::json;
+use std::io::Read;
+use zeroize::Zeroizing;
 
 pub fn run_list(
     ctx: &Context,
@@ -46,6 +48,14 @@ pub fn run_list(
                 .is_some_and(|arr| arr.iter().any(|e| e.as_str() == Some(target.as_str()))),
         })
         .collect();
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "project": project.slug,
+            "environment": env_filter.map(EnvTarget::as_str),
+            "env": filtered,
+        }));
+    }
 
     if filtered.is_empty() {
         match env_filter {
@@ -91,7 +101,8 @@ pub fn run_list(
 pub fn run_set(
     ctx: &Context,
     key: &str,
-    value: &str,
+    value: Option<&str>,
+    value_stdin: bool,
     project_slug: Option<&str>,
     env_target: Option<EnvTarget>,
 ) -> Result<()> {
@@ -99,6 +110,20 @@ pub fn run_set(
     if clean_key.is_empty() {
         bail!("environment variable key cannot be empty");
     }
+    let resolved_value: Zeroizing<String> = if value_stdin {
+        let mut raw = Zeroizing::new(String::new());
+        std::io::stdin()
+            .read_to_string(&mut raw)
+            .context("failed to read environment variable value from stdin")?;
+        let trimmed = raw
+            .strip_suffix("\r\n")
+            .or_else(|| raw.strip_suffix('\n'))
+            .unwrap_or(&raw);
+        Zeroizing::new(trimmed.to_string())
+    } else {
+        let raw = value.context("missing value; pass a value argument or --value-stdin")?;
+        Zeroizing::new(raw.to_string())
+    };
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
 
@@ -108,7 +133,7 @@ pub fn run_set(
             json!({
                 "projectId": project.id,
                 "key": clean_key,
-                "value": value,
+                "value": resolved_value.as_str(),
                 "environments": [target.as_str()],
             }),
         ),
@@ -117,7 +142,7 @@ pub fn run_set(
             json!({
                 "projectId": project.id,
                 "key": clean_key,
-                "value": value,
+                "value": resolved_value.as_str(),
             }),
         ),
     };
@@ -130,6 +155,15 @@ pub fn run_set(
         query,
         variables,
     )?;
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "project": project.slug,
+            "key": clean_key,
+            "environment": env_target.map(EnvTarget::as_str),
+            "saved": true,
+        }));
+    }
 
     match env_target {
         Some(target) => println!(
@@ -186,6 +220,15 @@ pub fn run_rm(
         query,
         variables,
     )?;
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "project": project.slug,
+            "key": clean_key,
+            "environment": env_target.map(EnvTarget::as_str),
+            "deleted": true,
+        }));
+    }
 
     match env_target {
         Some(target) => println!(

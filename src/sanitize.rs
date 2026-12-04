@@ -67,11 +67,14 @@ pub fn mask_access_token(token: &str) -> String {
 /// Only allows HTTPS URLs (or loopback HTTP for local development) without shell metacharacters,
 /// embedded credentials, or untrusted hosts outside Weond / the configured API host.
 pub fn is_safe_browser_url(raw: &str, api_base: &str) -> bool {
+    if raw.chars().any(char::is_control) {
+        return false;
+    }
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed
             .chars()
-            .any(|c| (c as u32) < 0x20 || (c as u32) == 0x7f || " \t\r\n\"'<>\\`;&|".contains(c))
+            .any(|c| c.is_control() || " \t\r\n\"'<>\\`;&|".contains(c))
     {
         return false;
     }

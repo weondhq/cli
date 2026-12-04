@@ -2,7 +2,7 @@ use crate::commands::{Context, resolve_project};
 use crate::http::graphql_request;
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
     let auth = ctx.resolve_auth()?;
@@ -13,7 +13,7 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         auth.access_token.as_str(),
         ctx.verbose,
         "WorkspaceCatalog",
-        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { domains { id projectId hostname status sslStatus } } }",
+        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { domains { id projectId hostname environment gitBranch redirectTarget redirectStatus status sslStatus } } }",
         json!({ "workspaceId": project.workspace_id }),
     )?;
 
@@ -28,6 +28,13 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         .iter()
         .filter(|d| d.get("projectId").and_then(|v| v.as_str()) == Some(project.id.as_str()))
         .collect();
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "project": project.slug,
+            "domains": matched,
+        }));
+    }
 
     if matched.is_empty() {
         println!(
@@ -88,6 +95,11 @@ pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Res
     let added = data
         .get("addDomain")
         .context("missing addDomain response")?;
+
+    if ctx.json {
+        return ctx.print_json(added);
+    }
+
     let id = added.get("id").and_then(|v| v.as_str()).unwrap_or("");
     let cname = added
         .get("cname")
@@ -117,7 +129,7 @@ pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Res
         );
     }
     println!(
-        "\nVerify once DNS propagates: weoc domains verify {}",
+        "\nVerify once DNS propagates: wec domains verify {}",
         sanitize_terminal_text(id)
     );
     Ok(())
@@ -142,6 +154,11 @@ pub fn run_verify(ctx: &Context, domain_id: &str) -> Result<()> {
     let verified = data
         .get("verifyDomain")
         .context("missing verifyDomain response")?;
+
+    if ctx.json {
+        return ctx.print_json(verified);
+    }
+
     let host = verified
         .get("hostname")
         .and_then(|v| v.as_str())
@@ -168,5 +185,102 @@ pub fn run_verify(ctx: &Context, domain_id: &str) -> Result<()> {
     if !last_err.is_empty() {
         println!("  Note:   {}", sanitize_terminal_text(last_err));
     }
+    Ok(())
+}
+
+pub fn run_update(
+    ctx: &Context,
+    domain_id: &str,
+    environment: Option<&str>,
+    branch: Option<&str>,
+    redirect_target: Option<&str>,
+    redirect_status: Option<u16>,
+) -> Result<()> {
+    let clean_id = domain_id.trim();
+    if clean_id.is_empty() {
+        bail!("domain ID cannot be empty");
+    }
+    let mut vars = Map::new();
+    vars.insert("id".to_string(), json!(clean_id));
+
+    let mut has_patch = false;
+    if let Some(env) = environment.map(str::trim).filter(|s| !s.is_empty()) {
+        if env != "production" && env != "preview" {
+            bail!("--environment must be 'production' or 'preview'");
+        }
+        vars.insert("environment".to_string(), json!(env));
+        has_patch = true;
+    }
+    if let Some(b) = branch {
+        vars.insert("gitBranch".to_string(), json!(b.trim()));
+        has_patch = true;
+    }
+    if let Some(target) = redirect_target {
+        vars.insert("redirectTarget".to_string(), json!(target.trim()));
+        has_patch = true;
+    }
+    if let Some(code) = redirect_status {
+        if code != 307 && code != 308 {
+            bail!("--redirect-status must be 307 or 308");
+        }
+        vars.insert("redirectStatus".to_string(), json!(code));
+        has_patch = true;
+    }
+    if !has_patch {
+        bail!(
+            "specify at least one option to update (--environment, --branch, --redirect-target, or --redirect-status)"
+        );
+    }
+
+    let auth = ctx.resolve_auth()?;
+    let data = graphql_request(
+        &ctx.api_base,
+        auth.access_token.as_str(),
+        ctx.verbose,
+        "UpdateDomain",
+        "mutation UpdateDomain($id: UUID!, $environment: String, $gitBranch: String, $redirectTarget: String, $redirectStatus: Int) { updateDomain(id: $id, environment: $environment, gitBranch: $gitBranch, redirectTarget: $redirectTarget, redirectStatus: $redirectStatus) { id hostname environment gitBranch redirectTarget redirectStatus status } }",
+        Value::Object(vars),
+    )?;
+
+    let updated = data
+        .get("updateDomain")
+        .context("missing updateDomain response")?;
+
+    if ctx.json {
+        return ctx.print_json(updated);
+    }
+
+    let host = updated
+        .get("hostname")
+        .and_then(|v| v.as_str())
+        .unwrap_or(clean_id);
+    println!("Updated domain '{}'.", sanitize_terminal_text(host));
+    Ok(())
+}
+
+pub fn run_rm(ctx: &Context, domain_id: &str) -> Result<()> {
+    let clean_id = domain_id.trim();
+    if clean_id.is_empty() {
+        bail!("domain ID cannot be empty");
+    }
+    let auth = ctx.resolve_auth()?;
+
+    let data = graphql_request(
+        &ctx.api_base,
+        auth.access_token.as_str(),
+        ctx.verbose,
+        "DeleteDomain",
+        "mutation DeleteDomain($id: UUID!) { deleteDomain(id: $id) { deleted } }",
+        json!({ "id": clean_id }),
+    )?;
+
+    if ctx.json {
+        return ctx.print_json(&json!({
+            "id": clean_id,
+            "deleted": data.get("deleteDomain").and_then(|v| v.get("deleted")).and_then(|v| v.as_bool()).unwrap_or(true),
+        }));
+    }
+
+    println!("Deleted domain '{}'.", sanitize_terminal_text(clean_id));
     Ok(())
 }
