@@ -58,7 +58,7 @@ pub fn match_workspace<'a>(
 
 /// Resolves the active workspace using:
 /// 1. Explicit `--workspace <id-or-slug>` flag
-/// 2. Saved default workspace in `<config_dir>/wec/config.json`
+/// 2. Saved default workspace in `<config_dir>/weonc/config.json`
 /// 3. First workspace returned by `Workspaces`
 pub fn resolve_workspace(
     ctx: &Context,
@@ -75,7 +75,7 @@ pub fn resolve_workspace(
             return Ok(found.clone());
         }
         bail!(
-            "workspace '{}' not found; run 'wec workspaces list' to see accessible workspaces",
+            "workspace '{}' not found; run 'weonc workspaces list' to see accessible workspaces",
             sanitize_terminal_text(target)
         );
     }
@@ -213,7 +213,7 @@ pub fn run_use(ctx: &Context, target: &str) -> Result<()> {
     let workspaces = fetch_workspaces(ctx, auth.access_token.as_str())?;
     let Some(chosen) = match_workspace(&workspaces, trimmed) else {
         bail!(
-            "workspace '{}' not found; run 'wec workspaces list' to see accessible workspaces",
+            "workspace '{}' not found; run 'weonc workspaces list' to see accessible workspaces",
             sanitize_terminal_text(trimmed)
         );
     };

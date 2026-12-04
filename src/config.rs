@@ -64,7 +64,7 @@ pub fn resolve_token_from(
         Some(p) => load_token_from(p),
         None => load_token(),
     }
-    .context("not authenticated; run 'wec connect' or set WEOND_TOKEN / --token")?;
+    .context("not authenticated; run 'weonc connect' or set WEOND_TOKEN / --token")?;
 
     Ok(ResolvedAuth {
         access_token: Zeroizing::new(stored.access_token.clone()),
@@ -74,7 +74,7 @@ pub fn resolve_token_from(
 
 pub fn token_file_path() -> Result<PathBuf> {
     let base = dirs::config_dir().context("could not determine user configuration directory")?;
-    Ok(base.join("wec").join("token.json"))
+    Ok(base.join("weonc").join("token.json"))
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub struct CliConfig {
 
 pub fn config_file_path() -> Result<PathBuf> {
     let base = dirs::config_dir().context("could not determine user configuration directory")?;
-    Ok(base.join("wec").join("config.json"))
+    Ok(base.join("weonc").join("config.json"))
 }
 
 pub fn load_cli_config() -> Result<CliConfig> {
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn saves_and_loads_token_with_strict_permissions() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("wec").join("token.json");
+        let path = tmp.path().join("weonc").join("token.json");
         let tok = StoredToken {
             access_token: "test_secret_token_1234567890".into(),
             token_type: "Bearer".into(),
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn resolve_token_prefers_override_over_stored_file_without_persisting() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("wec").join("token.json");
+        let path = tmp.path().join("weonc").join("token.json");
         let tok = StoredToken {
             access_token: "stored_file_token".into(),
             token_type: "Bearer".into(),
@@ -357,7 +357,7 @@ mod tests {
     #[test]
     fn saves_and_loads_cli_config_default_workspace() {
         let tmp = tempdir().unwrap();
-        let path = tmp.path().join("wec").join("config.json");
+        let path = tmp.path().join("weonc").join("config.json");
         assert_eq!(load_cli_config_from(&path).unwrap(), CliConfig::default());
 
         let cfg = CliConfig {

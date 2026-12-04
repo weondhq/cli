@@ -69,7 +69,7 @@ fn fetch_env_groups(
     );
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK {
         bail!(
@@ -268,7 +268,7 @@ pub fn run_link(
     let status = resp.status();
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if !status.is_success() {
         bail!(
@@ -344,7 +344,7 @@ pub fn run_unlink(
     let status = resp.status();
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if !status.is_success() {
         bail!(

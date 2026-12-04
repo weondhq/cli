@@ -204,7 +204,7 @@ pub fn run(
     let body = read_bounded_body(resp)?;
 
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK {
         bail!(
@@ -431,7 +431,7 @@ fn run_runtime_logs(
         }
         let body = read_bounded_body(resp)?;
         if status == StatusCode::UNAUTHORIZED {
-            bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+            bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
         }
         if status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND {
             bail!(

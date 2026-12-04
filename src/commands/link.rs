@@ -33,7 +33,7 @@ pub fn load_linked_target() -> Result<Option<LinkedTarget>> {
 
 /// Loads the link the user wrote most recently.
 ///
-/// `wec create` writes `.weond/project.json` and `wec link` writes `.weond.json`.
+/// `weonc create` writes `.weond/project.json` and `weonc link` writes `.weond.json`.
 /// When both exist, the newer file is the effective link. An empty slug falls through
 /// to the other file; invalid JSON does not.
 pub fn load_linked_target_in_dir(dir: &Path) -> Result<Option<LinkedTarget>> {

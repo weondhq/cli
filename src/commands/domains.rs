@@ -129,7 +129,7 @@ pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Res
         );
     }
     println!(
-        "\nVerify once DNS propagates: wec domains verify {}",
+        "\nVerify once DNS propagates: weonc domains verify {}",
         sanitize_terminal_text(id)
     );
     Ok(())

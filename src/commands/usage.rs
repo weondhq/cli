@@ -28,7 +28,7 @@ fn fetch_optional_billing_json(
     );
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status == StatusCode::SERVICE_UNAVAILABLE {
         return Ok(Value::Null);

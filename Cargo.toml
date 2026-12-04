@@ -1,5 +1,5 @@
 [package]
-name = "wec"
+name = "weonc"
 version = "1.2.0"
 edition = "2024"
 description = "Official Weond CLI — manage deployments, projects, and live logs from your terminal"
@@ -11,7 +11,7 @@ keywords = ["weond", "cli", "cloud", "deploy", "edge"]
 categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
-name = "wec"
+name = "weonc"
 path = "src/main.rs"
 
 [dependencies]

@@ -67,7 +67,7 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     let body = read_bounded_body(resp)?;
 
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
         bail!(
@@ -101,6 +101,6 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     if !preview.is_empty() {
         println!("  Preview URL:   {preview}");
     }
-    println!("\nFollow progress with: wec logs {dep_id} --follow");
+    println!("\nFollow progress with: weonc logs {dep_id} --follow");
     Ok(())
 }

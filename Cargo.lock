@@ -1320,7 +1320,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "wec"
+name = "weonc"
 version = "1.2.0"
 dependencies = [
  "anyhow",

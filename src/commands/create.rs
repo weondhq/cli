@@ -276,7 +276,7 @@ fn resolve_available_slug(
         let status = resp.status();
         let body = read_bounded_body(resp)?;
         if status == StatusCode::UNAUTHORIZED {
-            bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+            bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
         }
         if status != StatusCode::OK {
             // Fall back to base candidate and let POST /api/projects/deploy allocate a unique slug.
@@ -645,7 +645,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
                 "GitHub authorization is required to deploy repositories. Connect GitHub in your Weond Account Settings (https://app.weond.com/settings) and try again."
             );
         }
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
         if let Ok(parsed_err) = serde_json::from_slice::<serde_json::Value>(&body)
@@ -798,7 +798,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         println!("  {}", sanitize_terminal_text(&live_url));
         if !deployment_id.is_empty() {
             println!(
-                "  Stream logs: wec logs {} --follow",
+                "  Stream logs: weonc logs {} --follow",
                 sanitize_terminal_text(&deployment_id)
             );
         }

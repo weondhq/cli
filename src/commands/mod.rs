@@ -107,7 +107,7 @@ pub fn fetch_all_projects(ctx: &Context, access_token: &str) -> Result<Vec<Resol
     );
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK {
         bail!("failed to load projects (HTTP {})", status.as_u16());
@@ -166,7 +166,7 @@ pub fn resolve_project(
     }
 
     let linked = link::load_linked_target()?
-        .context("no project specified; pass a slug or run 'wec link <slug>' first")?;
+        .context("no project specified; pass a slug or run 'weonc link <slug>' first")?;
     if let Some(id) = linked
         .project_id
         .as_deref()
@@ -177,7 +177,7 @@ pub fn resolve_project(
             return Ok(project);
         }
         bail!(
-            "linked project '{}' (slug '{}') was not found; it may have been deleted. Run 'wec link <slug>' to update the link",
+            "linked project '{}' (slug '{}') was not found; it may have been deleted. Run 'weonc link <slug>' to update the link",
             sanitize_terminal_text(id),
             sanitize_terminal_text(&linked.project_slug)
         );

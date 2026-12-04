@@ -6,7 +6,7 @@ use std::time::Duration;
 use url::Url;
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
-pub const USER_AGENT: &str = concat!("wec/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("weonc/", env!("CARGO_PKG_VERSION"));
 
 /// Validates the control plane API base URL.
 /// Enforces HTTPS for all remote hosts, allows HTTP only for loopback development,
@@ -136,7 +136,7 @@ pub fn graphql_request(
                 );
             }
         }
-        bail!("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN");
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&body)

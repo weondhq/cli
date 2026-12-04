@@ -277,7 +277,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
     loop {
         thread::sleep(interval);
         if Instant::now() >= deadline {
-            bail!("verification code expired; run 'wec connect' again");
+            bail!("verification code expired; run 'weonc connect' again");
         }
 
         let payload = serde_json::json!({
@@ -309,7 +309,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
                     continue;
                 }
                 "expired_token" => {
-                    bail!("verification code expired; run 'wec connect' again");
+                    bail!("verification code expired; run 'weonc connect' again");
                 }
                 other => {
                     bail!("authorization failed: {}", sanitize_terminal_text(other));

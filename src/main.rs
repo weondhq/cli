@@ -27,7 +27,7 @@ fn run() -> Result<()> {
     let token_source_hint = match matches.value_source("token") {
         Some(ValueSource::CommandLine) => {
             eprintln!(
-                "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'wec connect --token-stdin'."
+                "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'weonc connect --token-stdin'."
             );
             Some(TokenSource::CliFlag)
         }

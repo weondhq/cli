@@ -54,7 +54,7 @@ pub fn run(ctx: &Context) -> Result<()> {
                 }));
             }
             println!("Not connected.");
-            println!("  Run 'wec connect' or set WEOND_TOKEN / --token.");
+            println!("  Run 'weonc connect' or set WEOND_TOKEN / --token.");
             return Ok(());
         }
     };
@@ -84,7 +84,7 @@ pub fn run(ctx: &Context) -> Result<()> {
             }));
         }
         println!("Session token is invalid or expired.");
-        println!("  Run 'wec connect' or check WEOND_TOKEN.");
+        println!("  Run 'weonc connect' or check WEOND_TOKEN.");
         return Ok(());
     }
     if status != StatusCode::OK {
