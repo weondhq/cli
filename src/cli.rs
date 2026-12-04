@@ -720,7 +720,8 @@ mod tests {
 
     #[test]
     fn parses_new_subcommands_and_flags() {
-        let dep = Cli::try_parse_from(["weonc", "deploy", "my-app", "--branch", "staging"]).unwrap();
+        let dep =
+            Cli::try_parse_from(["weonc", "deploy", "my-app", "--branch", "staging"]).unwrap();
         assert!(matches!(
             dep.command,
             Command::Deploy {
@@ -783,10 +784,19 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["weonc", "region", "set", "eu", "-p", "my-app"]).is_ok());
         assert!(Cli::try_parse_from(["weonc", "update", "--check"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "create", "--repo", "acme/web", "--no-wait"]).is_ok());
         assert!(
-            Cli::try_parse_from(["weonc", "init", "--repo", "acme/api", "--mode", "containers"])
-                .is_ok()
+            Cli::try_parse_from(["weonc", "create", "--repo", "acme/web", "--no-wait"]).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "weonc",
+                "init",
+                "--repo",
+                "acme/api",
+                "--mode",
+                "containers"
+            ])
+            .is_ok()
         );
         assert!(
             Cli::try_parse_from(["weonc", "projects", "create", "--repo", "acme/worker"]).is_ok()
@@ -802,7 +812,8 @@ mod tests {
             Cli::try_parse_from(["weonc", "env-groups", "link", "shared", "-p", "my-app"]).is_ok()
         );
         assert!(
-            Cli::try_parse_from(["weonc", "env-groups", "unlink", "shared", "-p", "my-app"]).is_ok()
+            Cli::try_parse_from(["weonc", "env-groups", "unlink", "shared", "-p", "my-app"])
+                .is_ok()
         );
         assert!(Cli::try_parse_from(["weonc", "plugins", "list", "-p", "my-app"]).is_ok());
     }
