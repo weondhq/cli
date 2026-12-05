@@ -114,10 +114,20 @@ fn resolve_slug_to_deployment_id(
     slug: &str,
 ) -> Result<Option<String>> {
     let projects = fetch_all_projects(ctx, access_token)?;
-    let Some(proj) = projects
-        .into_iter()
-        .find(|p| p.slug.eq_ignore_ascii_case(slug))
-    else {
+    let default_ws = crate::config::load_cli_config()
+        .ok()
+        .and_then(|c| c.default_workspace_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let proj = default_ws
+        .as_deref()
+        .and_then(|ws_id| {
+            projects.iter().find(|p| {
+                p.workspace_id.eq_ignore_ascii_case(ws_id) && p.slug.eq_ignore_ascii_case(slug)
+            })
+        })
+        .or_else(|| projects.iter().find(|p| p.slug.eq_ignore_ascii_case(slug)));
+    let Some(proj) = proj else {
         return Ok(None);
     };
     if let Some(dep_id) = proj

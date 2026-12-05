@@ -237,11 +237,17 @@ fn target_archive_name() -> Result<String> {
     Ok(format!("weonc-{arch}-{os_part}.{ext}"))
 }
 
+#[cfg(any(test, debug_assertions))]
 fn allow_insecure_test_loopback() -> bool {
     cfg!(test)
         || std::env::var("WEONC_ALLOW_INSECURE_TEST_UPDATE")
             .map(|v| v.trim() == "1")
             .unwrap_or(false)
+}
+
+#[cfg(not(any(test, debug_assertions)))]
+fn allow_insecure_test_loopback() -> bool {
+    false
 }
 
 fn validate_update_url_inner(raw: &str, allow_asset_hosts: bool) -> Result<Url> {
