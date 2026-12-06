@@ -143,14 +143,14 @@ fn weonc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
 }
 
 #[test]
-fn cli_version_outputs_1_4_0() {
+fn cli_version_outputs_1_4_1() {
     let tmp = tempdir().unwrap();
     let out = weonc_cmd(tmp.path(), tmp.path())
         .arg("--version")
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weonc 1.4.0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weonc 1.4.1");
 }
 
 #[test]
@@ -1543,7 +1543,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
     let bad_host = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env("WEOND_TOKEN", "weond_pat_test_123")
-        .args(["gate", "open", "3000", "--host", "192.168.1.5"])
+        .args(["gate", "192.168.1.5:3000"])
         .output()
         .unwrap();
     assert!(!bad_host.status.success());
@@ -1725,7 +1725,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
         _ => unreachable!(),
     });
 
-    // Run `weonc gate <port> --json` and verify connect token is NOT leaked in stdout JSON.
+    // Run `weonc gate localhost:<port> --json` and verify connect token is NOT leaked in stdout JSON.
     let open_out = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env("WEOND_TOKEN", "weond_pat_test_123")
@@ -1734,7 +1734,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
             &api_server.base_url,
             "--json",
             "gate",
-            &local_port.to_string(),
+            &format!("localhost:{local_port}"),
         ])
         .output()
         .unwrap();

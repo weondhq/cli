@@ -117,6 +117,13 @@ struct GateProxyResp {
     error: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateTarget {
+    pub port: u16,
+    pub display_base: String,
+    pub candidate_bases: Vec<String>,
+}
+
 /// Strictly restricts local Gate forwarding targets to loopback interfaces to prevent LAN/SSRF abuse.
 pub fn validate_loopback_host(raw: &str) -> Result<String> {
     let trimmed = raw.trim().to_ascii_lowercase();
@@ -127,6 +134,94 @@ pub fn validate_loopback_host(raw: &str) -> Result<String> {
         _ => bail!(
             "refusing non-loopback target host {raw:?}: Weond Gate only forwards to 127.0.0.1, localhost, or ::1"
         ),
+    }
+}
+
+/// Parses a user-friendly loopback Gate target such as `localhost:5173`, `5173`,
+/// `127.0.0.1:3000`, `[::1]:5173`, or `http://localhost:5173`.
+pub fn parse_gate_target(raw_target: &str, host_override: Option<&str>) -> Result<GateTarget> {
+    let trimmed = raw_target.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        bail!("specify a local target such as 'localhost:5173' or '3000'");
+    }
+
+    // Pure numeric port shorthand: e.g. `weonc gate 5173`
+    if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        let port: u16 = trimmed
+            .parse()
+            .with_context(|| format!("invalid local port {raw_target:?}"))?;
+        if port == 0 {
+            bail!("local port must be between 1 and 65535");
+        }
+        return build_gate_target(host_override, port);
+    }
+
+    // Allow optional `http://` prefix; reject any other scheme explicitly.
+    let candidate_url = if trimmed.contains("://") {
+        trimmed.to_string()
+    } else if let Some(rest) = trimmed.strip_prefix("::1:") {
+        format!("http://[::1]:{rest}")
+    } else {
+        format!("http://{trimmed}")
+    };
+
+    let parsed = url::Url::parse(&candidate_url)
+        .with_context(|| format!("invalid Gate target {raw_target:?} (use e.g. 'localhost:5173' or '3000')"))?;
+    if parsed.scheme() != "http" {
+        bail!(
+            "unsupported scheme {:?} in Gate target {raw_target:?}: local Gate forwarding uses http:// on loopback",
+            parsed.scheme()
+        );
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("Gate target must not contain embedded credentials");
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() || (parsed.path() != "" && parsed.path() != "/") {
+        bail!("Gate target must be a host and port only (e.g. 'localhost:5173')");
+    }
+    let host_str = parsed
+        .host_str()
+        .context("Gate target must include a loopback host and port (e.g. 'localhost:5173')")?;
+    let port = parsed
+        .port()
+        .context("Gate target must include an explicit port (e.g. 'localhost:5173')")?;
+    if port == 0 {
+        bail!("local port must be between 1 and 65535");
+    }
+
+    let effective_host = match host_override.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(h) => h,
+        None => host_str,
+    };
+    build_gate_target(Some(effective_host), port)
+}
+
+fn build_gate_target(host: Option<&str>, port: u16) -> Result<GateTarget> {
+    match host.map(str::trim).filter(|s| !s.is_empty()) {
+        None => Ok(GateTarget {
+            port,
+            display_base: format!("http://localhost:{port}"),
+            candidate_bases: vec![
+                format!("http://127.0.0.1:{port}"),
+                format!("http://[::1]:{port}"),
+            ],
+        }),
+        Some(raw_host) => {
+            let safe = validate_loopback_host(raw_host)?;
+            let candidate_bases = if safe == "localhost" {
+                vec![
+                    format!("http://127.0.0.1:{port}"),
+                    format!("http://[::1]:{port}"),
+                ]
+            } else {
+                vec![format!("http://{safe}:{port}")]
+            };
+            Ok(GateTarget {
+                port,
+                display_base: format!("http://{safe}:{port}"),
+                candidate_bases,
+            })
+        }
     }
 }
 
@@ -268,12 +363,13 @@ fn close_gate_remote(ctx: &Context, access_token: &str, gate_id: &str) -> Result
 
 pub fn run_open(
     ctx: &Context,
-    port: u16,
-    host: &str,
+    raw_target: &str,
+    host_override: Option<&str>,
     workspace: Option<&str>,
     ttl_seconds: Option<u64>,
 ) -> Result<()> {
-    let safe_host = validate_loopback_host(host)?;
+    let target = parse_gate_target(raw_target, host_override)?;
+    let port = target.port;
     let auth = ctx.resolve_auth()?;
 
     let mut payload = json!({ "localPort": port });
@@ -307,19 +403,20 @@ pub fn run_open(
     let gate_id = opened.gate.id.clone();
     let poll_url = opened.connect.poll_url.clone();
     let respond_url = opened.connect.respond_url.clone();
-    let local_base = format!("http://{safe_host}:{port}");
+    let local_display = target.display_base.clone();
+    let local_candidates = Arc::new(target.candidate_bases);
 
     if ctx.json {
         let safe_view = json!({
             "gate": opened.gate,
             "usage": opened.usage,
-            "localTarget": local_base,
+            "localTarget": local_display,
         });
         ctx.print_json(&safe_view)?;
     } else {
         println!("Weond Gate is live!");
         println!("  Public URL:  {}", sanitize_terminal_text(&opened.gate.url));
-        println!("  Forwarding:  {local_base}");
+        println!("  Forwarding:  {local_display}");
         println!("  Gate ID:     {}", sanitize_terminal_text(&opened.gate.id));
         println!("  Expires at:  {} (hard 3-hour max)", sanitize_terminal_text(&opened.gate.expires_at));
         println!(
@@ -404,17 +501,28 @@ pub fn run_open(
                 let token_ref = Arc::clone(&connect_token);
                 let respond_url_ref = respond_url.clone();
                 let gate_id_ref = gate_id.clone();
-                let local_base_ref = local_base.clone();
+                let candidates_ref = Arc::clone(&local_candidates);
+                let display_ref = local_display.clone();
 
                 thread::spawn(move || {
-                    let result = forward_to_local(&local_base_ref, &pending);
+                    let result = forward_to_local(&candidates_ref, &pending);
                     if !json_mode {
-                        eprintln!(
-                            "  {} {} -> {}",
-                            sanitize_terminal_text(&pending.method),
-                            sanitize_terminal_text(&pending.path),
-                            result.status
-                        );
+                        if !result.error.is_empty() {
+                            eprintln!(
+                                "  {} {} -> {} (could not reach {}; is your local server running?)",
+                                sanitize_terminal_text(&pending.method),
+                                sanitize_terminal_text(&pending.path),
+                                result.status,
+                                display_ref
+                            );
+                        } else {
+                            eprintln!(
+                                "  {} {} -> {}",
+                                sanitize_terminal_text(&pending.method),
+                                sanitize_terminal_text(&pending.path),
+                                result.status
+                            );
+                        }
                     }
                     let _ = send_gate_response(
                         &respond_url_ref,
@@ -443,7 +551,7 @@ pub fn run_open(
     Ok(())
 }
 
-fn forward_to_local(local_base: &str, req: &GatePendingReq) -> GateProxyResp {
+fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GateProxyResp {
     let local_client = match build_client(Duration::from_secs(25)) {
         Ok(c) => c,
         Err(_) => {
@@ -461,32 +569,11 @@ fn forward_to_local(local_base: &str, req: &GatePendingReq) -> GateProxyResp {
     } else {
         "/"
     };
-    let target_url = format!("{local_base}{clean_path}");
     let method = reqwest::Method::from_bytes(req.method.as_bytes()).unwrap_or(reqwest::Method::GET);
-    let mut builder = local_client.request(method, &target_url);
 
-    for (name, vals) in &req.headers {
-        let lower = name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
-        ) {
-            continue;
-        }
-        if let Ok(hdr_name) = HeaderName::from_bytes(name.as_bytes()) {
-            for v in vals {
-                if let Ok(hdr_val) = HeaderValue::from_str(v) {
-                    builder = builder.header(hdr_name.clone(), hdr_val);
-                }
-            }
-        }
-    }
-
-    if !req.body_base64.is_empty() {
+    let decoded_body = if !req.body_base64.is_empty() {
         match base64_decode(&req.body_base64) {
-            Ok(bytes) => {
-                builder = builder.body(bytes);
-            }
+            Ok(bytes) => Some(bytes),
             Err(_) => {
                 return GateProxyResp {
                     status: 400,
@@ -496,18 +583,58 @@ fn forward_to_local(local_base: &str, req: &GatePendingReq) -> GateProxyResp {
                 };
             }
         }
+    } else {
+        None
+    };
+
+    let mut last_err = String::from("no local loopback target configured");
+    let mut final_resp = None;
+    for (idx, local_base) in local_candidates.iter().enumerate() {
+        let target_url = format!("{local_base}{clean_path}");
+        let mut builder = local_client.request(method.clone(), &target_url);
+
+        for (name, vals) in &req.headers {
+            let lower = name.to_ascii_lowercase();
+            if matches!(
+                lower.as_str(),
+                "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
+            ) {
+                continue;
+            }
+            if let Ok(hdr_name) = HeaderName::from_bytes(name.as_bytes()) {
+                for v in vals {
+                    if let Ok(hdr_val) = HeaderValue::from_str(v) {
+                        builder = builder.header(hdr_name.clone(), hdr_val);
+                    }
+                }
+            }
+        }
+        if let Some(ref bytes) = decoded_body {
+            builder = builder.body(bytes.clone());
+        }
+
+        match builder.send() {
+            Ok(r) => {
+                final_resp = Some(r);
+                break;
+            }
+            Err(err) => {
+                last_err = format!("local service unreachable: {err}");
+                if err.is_connect() && idx + 1 < local_candidates.len() {
+                    continue;
+                }
+                break;
+            }
+        }
     }
 
-    let resp = match builder.send() {
-        Ok(r) => r,
-        Err(err) => {
-            return GateProxyResp {
-                status: 502,
-                headers: HashMap::new(),
-                body_base64: String::new(),
-                error: format!("local service unreachable: {err}"),
-            };
-        }
+    let Some(resp) = final_resp else {
+        return GateProxyResp {
+            status: 502,
+            headers: HashMap::new(),
+            body_base64: String::new(),
+            error: last_err,
+        };
     };
 
     let status = resp.status().as_u16();
@@ -668,6 +795,43 @@ mod tests {
         assert!(validate_loopback_host("192.168.1.10").is_err());
         assert!(validate_loopback_host("169.254.169.254").is_err());
         assert!(validate_loopback_host("example.com").is_err());
+    }
+
+    #[test]
+    fn parses_direct_localhost_and_port_targets_with_dual_stack_fallback() {
+        let t1 = parse_gate_target("localhost:5173", None).unwrap();
+        assert_eq!(t1.port, 5173);
+        assert_eq!(t1.display_base, "http://localhost:5173");
+        assert_eq!(
+            t1.candidate_bases,
+            vec!["http://127.0.0.1:5173", "http://[::1]:5173"]
+        );
+
+        let t2 = parse_gate_target("5173", None).unwrap();
+        assert_eq!(t2.port, 5173);
+        assert_eq!(
+            t2.candidate_bases,
+            vec!["http://127.0.0.1:5173", "http://[::1]:5173"]
+        );
+
+        let t3 = parse_gate_target("http://localhost:3000/", None).unwrap();
+        assert_eq!(t3.port, 3000);
+
+        let t4 = parse_gate_target("[::1]:8080", None).unwrap();
+        assert_eq!(t4.port, 8080);
+        assert_eq!(t4.candidate_bases, vec!["http://[::1]:8080"]);
+
+        let t5 = parse_gate_target("127.0.0.1:4000", None).unwrap();
+        assert_eq!(t5.port, 4000);
+        assert_eq!(t5.candidate_bases, vec!["http://127.0.0.1:4000"]);
+
+        // Non-loopback or malformed targets MUST be rejected.
+        assert!(parse_gate_target("192.168.1.5:5173", None).is_err());
+        assert!(parse_gate_target("example.com:80", None).is_err());
+        assert!(parse_gate_target("https://localhost:5173", None).is_err());
+        assert!(parse_gate_target("localhost:5173/admin", None).is_err());
+        assert!(parse_gate_target("localhost", None).is_err());
+        assert!(parse_gate_target("0", None).is_err());
     }
 
     #[test]

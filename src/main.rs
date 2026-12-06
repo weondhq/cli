@@ -248,18 +248,18 @@ fn run() -> Result<()> {
             limit,
         } => commands::logs::run(&ctx, &target, follow, runtime, since.as_deref(), limit),
         Command::Gate {
-            port,
+            target,
             host,
             workspace,
             ttl,
             command,
         } => match command {
             Some(GateCommand::Open {
-                port,
+                target,
                 host,
                 workspace,
                 ttl,
-            }) => commands::gate::run_open(&ctx, port, &host, workspace.as_deref(), ttl),
+            }) => commands::gate::run_open(&ctx, &target, host.as_deref(), workspace.as_deref(), ttl),
             Some(GateCommand::List { workspace }) => {
                 commands::gate::run_list(&ctx, workspace.as_deref())
             }
@@ -267,10 +267,16 @@ fn run() -> Result<()> {
                 commands::gate::run_usage(&ctx, workspace.as_deref())
             }
             Some(GateCommand::Close { gate_id }) => commands::gate::run_close(&ctx, &gate_id),
-            None => match port {
-                Some(p) => commands::gate::run_open(&ctx, p, &host, workspace.as_deref(), ttl),
+            None => match target {
+                Some(t) => commands::gate::run_open(
+                    &ctx,
+                    &t,
+                    host.as_deref(),
+                    workspace.as_deref(),
+                    ttl,
+                ),
                 None => anyhow::bail!(
-                    "specify a local port (e.g. 'weonc gate 3000') or a subcommand ('list', 'usage', 'close')"
+                    "specify a local target (e.g. 'weonc gate localhost:5173' or 'weonc gate 3000') or a subcommand ('list', 'usage', 'close')"
                 ),
             },
         },

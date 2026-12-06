@@ -34,7 +34,7 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.4.0
+# weonc 1.4.1
 ```
 
 ## Zero-Friction Interactive Project Creation (`weonc create`)
@@ -119,8 +119,9 @@ weonc region get [-p my-app]
 weonc region set eu [-p my-app]
 
 # 9. Open a temporary authenticated HTTPS preview Gate (max 3 hours, 20/month)
+weonc gate localhost:5173
 weonc gate 3000
-weonc gate open 8080 --host localhost --ttl 3600
+weonc gate open 127.0.0.1:8080 --ttl 3600
 weonc gate list
 weonc gate usage
 weonc gate close <gate-id>

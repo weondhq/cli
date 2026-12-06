@@ -349,15 +349,15 @@ pub enum Command {
         limit: u16,
     },
 
-    /// Open or manage authenticated temporary HTTPS preview Gates (max 3 hours, 20/month)
+    /// Open or manage authenticated temporary HTTPS preview Gates (e.g. 'weonc gate localhost:5173')
+    #[command(args_conflicts_with_subcommands = true)]
     Gate {
-        /// Local loopback port to expose (shorthand for 'weonc gate open <port>')
-        #[arg(value_parser = clap::value_parser!(u16).range(1..=65535))]
-        port: Option<u16>,
+        /// Local target to expose: 'localhost:5173', '127.0.0.1:3000', '[::1]:5173', 'http://localhost:5173', or just a port like '3000'
+        target: Option<String>,
 
-        /// Local loopback host to forward to (127.0.0.1, localhost, or ::1 only)
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
+        /// Optional local loopback host override when target is only a port (127.0.0.1, localhost, or ::1)
+        #[arg(long)]
+        host: Option<String>,
 
         /// Target workspace ID or slug
         #[arg(short, long)]
@@ -388,15 +388,14 @@ pub enum Command {
 
 #[derive(Debug, Subcommand)]
 pub enum GateCommand {
-    /// Open a temporary authenticated HTTPS preview Gate to a local loopback port (max 3 hours)
+    /// Open a temporary authenticated HTTPS preview Gate to a local loopback target (max 3 hours)
     Open {
-        /// Local port to expose (1..=65535)
-        #[arg(value_parser = clap::value_parser!(u16).range(1..=65535))]
-        port: u16,
+        /// Local target to expose: 'localhost:5173', '127.0.0.1:3000', '[::1]:5173', or a port like '3000'
+        target: String,
 
-        /// Local loopback host to forward to (127.0.0.1, localhost, or ::1 only)
-        #[arg(long, default_value = "127.0.0.1")]
-        host: String,
+        /// Optional local loopback host override when target is only a port (127.0.0.1, localhost, or ::1)
+        #[arg(long)]
+        host: Option<String>,
 
         /// Target workspace ID or slug
         #[arg(short, long)]
@@ -882,6 +881,10 @@ mod tests {
         );
         assert!(Cli::try_parse_from(["weonc", "plugins", "list", "-p", "my-app"]).is_ok());
         assert!(Cli::try_parse_from(["weonc", "gate", "3000"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "localhost:5173"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "http://localhost:5173"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "127.0.0.1:8080"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "[::1]:5173"]).is_ok());
         assert!(
             Cli::try_parse_from(["weonc", "gate", "open", "8080", "--host", "localhost", "--ttl", "3600"]).is_ok()
         );
