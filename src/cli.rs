@@ -349,6 +349,28 @@ pub enum Command {
         limit: u16,
     },
 
+    /// Open or manage authenticated temporary HTTPS preview Gates (max 3 hours, 20/month)
+    Gate {
+        /// Local loopback port to expose (shorthand for 'weonc gate open <port>')
+        #[arg(value_parser = clap::value_parser!(u16).range(1..=65535))]
+        port: Option<u16>,
+
+        /// Local loopback host to forward to (127.0.0.1, localhost, or ::1 only)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Target workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+
+        /// Optional lifetime in seconds (60..=10800, maximum 3 hours)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(60..=10800))]
+        ttl: Option<u64>,
+
+        #[command(subcommand)]
+        command: Option<GateCommand>,
+    },
+
     /// Check for a newer weonc CLI release and update the local binary in place
     Update {
         /// Only check if a newer version is available without installing
@@ -362,6 +384,49 @@ pub enum Command {
 
     /// Revoke the current CLI session and delete local credentials
     Disconnect,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum GateCommand {
+    /// Open a temporary authenticated HTTPS preview Gate to a local loopback port (max 3 hours)
+    Open {
+        /// Local port to expose (1..=65535)
+        #[arg(value_parser = clap::value_parser!(u16).range(1..=65535))]
+        port: u16,
+
+        /// Local loopback host to forward to (127.0.0.1, localhost, or ::1 only)
+        #[arg(long, default_value = "127.0.0.1")]
+        host: String,
+
+        /// Target workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+
+        /// Optional lifetime in seconds (60..=10800, maximum 3 hours)
+        #[arg(long, value_parser = clap::value_parser!(u64).range(60..=10800))]
+        ttl: Option<u64>,
+    },
+
+    /// List your active and recent Weond Gates along with monthly quota usage
+    List {
+        /// Optional workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+
+    /// Show your monthly Weond Gate quota (max 20/month) and transfer totals
+    Usage {
+        /// Optional workspace ID or slug
+        #[arg(short, long)]
+        workspace: Option<String>,
+    },
+
+    /// Immediately close an active Weond Gate
+    #[command(visible_alias = "rm")]
+    Close {
+        /// Gate ID to close (e.g. gate_...)
+        gate_id: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -816,6 +881,14 @@ mod tests {
                 .is_ok()
         );
         assert!(Cli::try_parse_from(["weonc", "plugins", "list", "-p", "my-app"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "3000"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["weonc", "gate", "open", "8080", "--host", "localhost", "--ttl", "3600"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["weonc", "gate", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "usage"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "close", "gate_abc123"]).is_ok());
+        assert!(Cli::try_parse_from(["weonc", "gate", "open", "3000", "--ttl", "10801"]).is_err());
     }
 
     #[test]

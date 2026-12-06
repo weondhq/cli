@@ -10,8 +10,9 @@ mod tui;
 use anyhow::Result;
 use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
 use cli::{
-    Cli, Command, CronsCommand, DomainsCommand, EnvCommand, EnvGroupsCommand, PluginsCommand,
-    ProjectsCommand, RegionCommand, SettingsCommand, WorkersCommand, WorkspacesCommand,
+    Cli, Command, CronsCommand, DomainsCommand, EnvCommand, EnvGroupsCommand, GateCommand,
+    PluginsCommand, ProjectsCommand, RegionCommand, SettingsCommand, WorkersCommand,
+    WorkspacesCommand,
 };
 use config::TokenSource;
 
@@ -246,6 +247,33 @@ fn run() -> Result<()> {
             since,
             limit,
         } => commands::logs::run(&ctx, &target, follow, runtime, since.as_deref(), limit),
+        Command::Gate {
+            port,
+            host,
+            workspace,
+            ttl,
+            command,
+        } => match command {
+            Some(GateCommand::Open {
+                port,
+                host,
+                workspace,
+                ttl,
+            }) => commands::gate::run_open(&ctx, port, &host, workspace.as_deref(), ttl),
+            Some(GateCommand::List { workspace }) => {
+                commands::gate::run_list(&ctx, workspace.as_deref())
+            }
+            Some(GateCommand::Usage { workspace }) => {
+                commands::gate::run_usage(&ctx, workspace.as_deref())
+            }
+            Some(GateCommand::Close { gate_id }) => commands::gate::run_close(&ctx, &gate_id),
+            None => match port {
+                Some(p) => commands::gate::run_open(&ctx, p, &host, workspace.as_deref(), ttl),
+                None => anyhow::bail!(
+                    "specify a local port (e.g. 'weonc gate 3000') or a subcommand ('list', 'usage', 'close')"
+                ),
+            },
+        },
         Command::Update { check, force } => commands::update::run(&ctx, check, force),
         Command::Disconnect => commands::disconnect::run(&ctx),
     }

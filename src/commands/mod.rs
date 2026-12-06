@@ -7,6 +7,7 @@ pub mod disconnect;
 pub mod domains;
 pub mod env;
 pub mod env_groups;
+pub mod gate;
 pub mod link;
 pub mod logs;
 pub mod plugins;

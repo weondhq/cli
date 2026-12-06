@@ -34,7 +34,7 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.2.0
+# weonc 1.4.0
 ```
 
 ## Zero-Friction Interactive Project Creation (`weonc create`)
@@ -118,11 +118,18 @@ weonc settings set [-p my-app] [--container-level level-core] [--port 8080] [--h
 weonc region get [-p my-app]
 weonc region set eu [-p my-app]
 
-# 9. View or live-stream deployment build or runtime logs
+# 9. Open a temporary authenticated HTTPS preview Gate (max 3 hours, 20/month)
+weonc gate 3000
+weonc gate open 8080 --host localhost --ttl 3600
+weonc gate list
+weonc gate usage
+weonc gate close <gate-id>
+
+# 10. View or live-stream deployment build or runtime logs
 weonc logs <deployment-id-or-slug> [-n 100] [--follow]
 weonc logs <deployment-id-or-slug> --runtime [--since 2026-11-26T00:00:00Z] [--follow]
 
-# 10. Self-update CLI binary or disconnect session
+# 11. Self-update CLI binary or disconnect session
 weonc update [--check] [--force]
 weonc disconnect
 ```

@@ -7,9 +7,9 @@ use serde_json::json;
 
 fn describe_policy(policy: &str) -> &'static str {
     match policy {
-        "eu" => "EU (Cloudflare EU Jurisdiction + weur hint)",
-        "us" => "US (Cloudflare North America locationHint)",
-        _ => "Global (Cloudflare Smart Placement)",
+        "eu" => "EU (Weond Global Edge · EU Jurisdiction)",
+        "us" => "US (Weond Global Edge · North America)",
+        _ => "Global (Weond Global Edge · 119+ PoPs)",
     }
 }
 

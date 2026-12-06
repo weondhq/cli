@@ -143,14 +143,14 @@ fn weonc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
 }
 
 #[test]
-fn cli_version_outputs_1_2_0() {
+fn cli_version_outputs_1_4_0() {
     let tmp = tempdir().unwrap();
     let out = weonc_cmd(tmp.path(), tmp.path())
         .arg("--version")
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weonc 1.2.0");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weonc 1.4.0");
 }
 
 #[test]
@@ -648,8 +648,8 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         (
             200,
             json!({
-                "tag_name": "v1.3.0",
-                "html_url": "https://github.com/weondhq/cli/releases/tag/v1.3.0",
+                "tag_name": "v1.5.0",
+                "html_url": "https://github.com/weondhq/cli/releases/tag/v1.5.0",
                 "assets": []
             })
             .to_string(),
@@ -667,7 +667,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         String::from_utf8_lossy(&upd.stderr)
     );
     let upd_json: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
-    assert_eq!(upd_json["latestVersion"], "1.3.0");
+    assert_eq!(upd_json["latestVersion"], "1.5.0");
     assert_eq!(upd_json["updateAvailable"], true);
     assert_eq!(upd_json["updated"], false);
 
@@ -1531,4 +1531,256 @@ fn audit_whoami_connect_json_and_update_force_requires_checksums() {
         stderr.contains("checksums.txt"),
         "expected checksums.txt error, got: {stderr}"
     );
+}
+
+#[test]
+fn gate_commands_forward_loopback_and_block_non_loopback() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let bin = env!("CARGO_BIN_EXE_weonc");
+
+    // 1. Non-loopback host MUST be refused before making any network calls (SSRF guard).
+    let bad_host = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_TOKEN", "weond_pat_test_123")
+        .args(["gate", "open", "3000", "--host", "192.168.1.5"])
+        .output()
+        .unwrap();
+    assert!(!bad_host.status.success());
+    let bad_stderr = String::from_utf8_lossy(&bad_host.stderr);
+    assert!(
+        bad_stderr.contains("non-loopback"),
+        "expected loopback error, got: {bad_stderr}"
+    );
+
+    // 2. Unauthenticated gate list MUST fail closed without a token.
+    let no_auth = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env_remove("WEOND_TOKEN")
+        .args(["gate", "list"])
+        .output()
+        .unwrap();
+    assert!(!no_auth.status.success());
+
+    // 3. Spin up a local loopback target service that echoes a JSON greeting.
+    let local_app = spawn_mock_server(1, |_idx, req| {
+        assert_eq!(req.method, "GET");
+        assert_eq!(req.path, "/hello?x=1");
+        (200, r#"{"hello":"from-local-app"}"#.to_string())
+    });
+    let local_port: u16 = local_app
+        .base_url
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+
+    // 4. Spin up a concurrent-safe mock Gate ingress server:
+    //    - First /v1/gate/poll delivers one request
+    //    - /v1/gate/respond validates forwarded local response and sets responded=true
+    //    - Subsequent /v1/gate/poll returns 204 until responded, then 410 Gone so CLI exits cleanly.
+    let ingress_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ingress_addr = ingress_listener.local_addr().unwrap();
+    let ingress_base_url = format!("http://{ingress_addr}");
+    let ingress_responded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ingress_responded_ref = Arc::clone(&ingress_responded);
+    let ingress_handle = thread::spawn(move || {
+        let mut dispatched = false;
+        for _ in 0..20 {
+            let (mut stream, _) = ingress_listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert_eq!(
+                req.header("x-weond-gate-token"),
+                Some("secret_gate_tok_0123456789abcdef")
+            );
+            let (status, reason, body, done) = if req.path.starts_with("/v1/gate/respond") {
+                assert_eq!(req.method, "POST");
+                assert!(req.path.contains("requestId=req_1"));
+                let body_json: Value = serde_json::from_str(&req.body).unwrap();
+                assert_eq!(body_json["status"], 200);
+                assert!(!body_json["bodyBase64"].as_str().unwrap().is_empty());
+                ingress_responded_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                (200, "OK", r#"{"status":"delivered"}"#.to_string(), false)
+            } else if !dispatched {
+                dispatched = true;
+                (
+                    200,
+                    "OK",
+                    json!({
+                        "requestId": "req_1",
+                        "method": "GET",
+                        "path": "/hello?x=1",
+                        "headers": { "Accept": ["application/json"] }
+                    })
+                    .to_string(),
+                    false,
+                )
+            } else if ingress_responded_ref.load(std::sync::atomic::Ordering::SeqCst) {
+                (410, "Gone", r#"{"error":"gate closed"}"#.to_string(), true)
+            } else {
+                thread::sleep(std::time::Duration::from_millis(50));
+                (204, "No Content", String::new(), false)
+            };
+            let raw = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            if done {
+                break;
+            }
+        }
+    });
+
+    // 5. Mock Control Plane API handling POST /api/gates, GET /api/gates, DELETE /api/gates/gate_e2e_1.
+    let ingress_base = ingress_base_url.clone();
+    let api_server = spawn_mock_server(3, move |idx, req| match idx {
+        0 => {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.path, "/api/gates");
+            assert_eq!(req.header("authorization"), Some("Bearer weond_pat_test_123"));
+            (
+                201,
+                json!({
+                    "gate": {
+                        "id": "gate_e2e_1",
+                        "slug": "amber-cedar-falcon",
+                        "hostname": "amber-cedar-falcon.weond.app",
+                        "url": "https://amber-cedar-falcon.weond.app",
+                        "localPort": local_port,
+                        "plan": "free",
+                        "status": "active",
+                        "expiresAt": "2026-12-07T01:00:00Z"
+                    },
+                    "connect": {
+                        "ingressUrl": ingress_base,
+                        "token": "secret_gate_tok_0123456789abcdef",
+                        "pollUrl": format!("{ingress_base}/v1/gate/poll?gateId=gate_e2e_1"),
+                        "respondUrl": format!("{ingress_base}/v1/gate/respond")
+                    },
+                    "usage": {
+                        "month": "2026-12",
+                        "used": 1,
+                        "limit": 20,
+                        "remaining": 19,
+                        "activeCount": 1,
+                        "maxConcurrent": 1,
+                        "maxDurationSeconds": 10800,
+                        "maxTransferBytes": 524288000
+                    }
+                })
+                .to_string(),
+            )
+        }
+        1 => {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/api/gates");
+            (
+                200,
+                json!({
+                    "gates": [{
+                        "id": "gate_e2e_1",
+                        "slug": "amber-cedar-falcon",
+                        "hostname": "amber-cedar-falcon.weond.app",
+                        "url": "https://amber-cedar-falcon.weond.app",
+                        "localPort": local_port,
+                        "status": "closed",
+                        "requestsCount": 1,
+                        "bandwidthBytes": 28,
+                        "expiresAt": "2026-12-07T01:00:00Z"
+                    }],
+                    "usage": {
+                        "month": "2026-12",
+                        "used": 1,
+                        "limit": 20,
+                        "remaining": 19,
+                        "activeCount": 0,
+                        "maxConcurrent": 1,
+                        "maxDurationSeconds": 10800,
+                        "maxTransferBytes": 524288000,
+                        "totalAllTime": 1,
+                        "totalRequests": 1,
+                        "totalBandwidthBytes": 28
+                    }
+                })
+                .to_string(),
+            )
+        }
+        2 => {
+            assert_eq!(req.method, "DELETE");
+            assert_eq!(req.path, "/api/gates/gate_e2e_1");
+            (
+                200,
+                json!({
+                    "status": "closed",
+                    "id": "gate_e2e_1",
+                    "requestsCount": 1,
+                    "bandwidthBytes": 28
+                })
+                .to_string(),
+            )
+        }
+        _ => unreachable!(),
+    });
+
+    // Run `weonc gate <port> --json` and verify connect token is NOT leaked in stdout JSON.
+    let open_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_TOKEN", "weond_pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "gate",
+            &local_port.to_string(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        open_out.status.success(),
+        "weonc gate failed: stderr={}",
+        String::from_utf8_lossy(&open_out.stderr)
+    );
+    let open_stdout = String::from_utf8_lossy(&open_out.stdout);
+    assert!(
+        !open_stdout.contains("secret_gate_tok"),
+        "connect token must never appear in stdout"
+    );
+    let open_json: Value = serde_json::from_str(&open_stdout).unwrap();
+    assert_eq!(open_json["gate"]["slug"], "amber-cedar-falcon");
+    assert_eq!(open_json["usage"]["limit"], 20);
+
+    // Run `weonc gate usage --json`.
+    let usage_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_TOKEN", "weond_pat_test_123")
+        .args(["--api", &api_server.base_url, "--json", "gate", "usage"])
+        .output()
+        .unwrap();
+    assert!(usage_out.status.success());
+    let usage_json: Value = serde_json::from_slice(&usage_out.stdout).unwrap();
+    assert_eq!(usage_json["used"], 1);
+    assert_eq!(usage_json["remaining"], 19);
+
+    // Run `weonc gate close gate_e2e_1 --json`.
+    let close_out = Command::new(bin)
+        .env("XDG_CONFIG_HOME", &cfg_dir)
+        .env("WEOND_TOKEN", "weond_pat_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--json",
+            "gate",
+            "close",
+            "gate_e2e_1",
+        ])
+        .output()
+        .unwrap();
+    assert!(close_out.status.success());
+    let close_json: Value = serde_json::from_slice(&close_out.stdout).unwrap();
+    assert_eq!(close_json["status"], "closed");
+    ingress_handle.join().unwrap();
+    assert!(ingress_responded.load(std::sync::atomic::Ordering::SeqCst));
 }
