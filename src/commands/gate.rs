@@ -1,21 +1,77 @@
 use crate::commands::Context;
-use crate::http::{build_client, read_bounded_body, validate_api_base_url, verbose_log};
+use crate::http::{
+    build_client, format_rest_error, read_bounded_body, validate_api_base_url,
+    validate_gate_callback_url, verbose_log,
+};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::StatusCode;
 use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const GATE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 const GATE_MAX_INFLIGHT_REQUESTS: usize = 16;
+
+// RFC 3986 unreserved characters (ALPHA / DIGIT / "-" / "." / "_" / "~") remain unencoded.
+const URL_UNRESERVED_SET: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+const HOP_BY_HOP_HEADERS: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "transfer-encoding",
+    "upgrade",
+];
+
+struct InflightGuard {
+    counter: Arc<AtomicUsize>,
+}
+
+impl InflightGuard {
+    fn acquire(counter: Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        loop {
+            let cur = counter.load(Ordering::SeqCst);
+            if cur >= max {
+                return None;
+            }
+            if counter
+                .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Some(Self { counter });
+            }
+        }
+    }
+}
+
+impl Drop for InflightGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+enum GateLoopEvent {
+    ServerClosed,
+    CtrlC,
+    Error(anyhow::Error),
+}
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -229,26 +285,35 @@ fn extract_api_error(status: StatusCode, body: &[u8]) -> String {
     if status == StatusCode::UNAUTHORIZED {
         return "authentication required or session expired; run 'weonc connect' first".to_string();
     }
-    if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) {
-        if let Some(msg) = parsed
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            return sanitize_terminal_text(msg);
-        }
-        if let Some(msg) = parsed.get("error").and_then(|e| e.as_str()) {
-            return sanitize_terminal_text(msg);
-        }
+    format_rest_error(status, body)
+}
+
+fn resolve_effective_workspace_with(
+    explicit: Option<&str>,
+    cfg: Option<&crate::config::CliConfig>,
+) -> Option<String> {
+    if let Some(ws) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(ws.to_string());
     }
-    format!("request failed (HTTP {})", status.as_u16())
+    let cfg = cfg?;
+    cfg.default_workspace_id
+        .as_deref()
+        .or(cfg.default_workspace_slug.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn resolve_effective_workspace(explicit: Option<&str>) -> Option<String> {
+    let cfg = crate::config::load_cli_config().ok();
+    resolve_effective_workspace_with(explicit, cfg.as_ref())
 }
 
 fn fetch_gates(ctx: &Context, workspace: Option<&str>) -> Result<GateListEnvelope> {
     let auth = ctx.resolve_auth()?;
     let mut endpoint = format!("{}/api/gates", ctx.api_base);
-    if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
-        let encoded = percent_encoding::utf8_percent_encode(ws, percent_encoding::NON_ALPHANUMERIC);
+    if let Some(ws) = resolve_effective_workspace(workspace) {
+        let encoded = utf8_percent_encode(&ws, URL_UNRESERVED_SET);
         endpoint.push_str(&format!("?workspaceId={encoded}"));
     }
     verbose_log(ctx.verbose, &format!("GET {endpoint}"));
@@ -286,8 +351,8 @@ pub fn run_list(ctx: &Context, workspace: Option<&str>) -> Result<()> {
     }
     println!();
     println!(
-        "{:<24} {:<36} {:<8} {:<10} {:<10} {}",
-        "GATE ID", "URL", "PORT", "STATUS", "REQUESTS", "EXPIRES AT"
+        "{:<24} {:<36} {:<8} {:<10} {:<10} EXPIRES AT",
+        "GATE ID", "URL", "PORT", "STATUS", "REQUESTS"
     );
     for g in &data.gates {
         println!(
@@ -345,7 +410,8 @@ pub fn run_close(ctx: &Context, gate_id: &str) -> Result<()> {
 }
 
 fn close_gate_remote(ctx: &Context, access_token: &str, gate_id: &str) -> Result<serde_json::Value> {
-    let endpoint = format!("{}/api/gates/{gate_id}", ctx.api_base);
+    let encoded_id = utf8_percent_encode(gate_id, URL_UNRESERVED_SET);
+    let endpoint = format!("{}/api/gates/{encoded_id}", ctx.api_base);
     verbose_log(ctx.verbose, &format!("DELETE {endpoint}"));
     let client = build_client(Duration::from_secs(15))?;
     let resp = client
@@ -373,7 +439,7 @@ pub fn run_open(
     let auth = ctx.resolve_auth()?;
 
     let mut payload = json!({ "localPort": port });
-    if let Some(ws) = workspace.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(ws) = resolve_effective_workspace(workspace) {
         payload["workspaceId"] = json!(ws);
     }
     if let Some(ttl) = ttl_seconds {
@@ -399,10 +465,22 @@ pub fn run_open(
         serde_json::from_slice(&body).context("failed to parse gate open response")?;
     let _ = validate_api_base_url(&opened.connect.ingress_url)
         .context("API returned an unsafe gate ingress URL")?;
+    let validated_poll_url = validate_gate_callback_url(
+        &opened.connect.poll_url,
+        &opened.connect.ingress_url,
+        &ctx.api_base,
+    )
+    .context("API returned an unsafe gate poll URL")?;
+    let validated_respond_url = validate_gate_callback_url(
+        &opened.connect.respond_url,
+        &opened.connect.ingress_url,
+        &ctx.api_base,
+    )
+    .context("API returned an unsafe gate respond URL")?;
     let connect_token = Arc::new(Zeroizing::new(opened.connect.token));
     let gate_id = opened.gate.id.clone();
-    let poll_url = opened.connect.poll_url.clone();
-    let respond_url = opened.connect.respond_url.clone();
+    let poll_url = validated_poll_url.to_string();
+    let respond_url = validated_respond_url.to_string();
     let local_display = target.display_base.clone();
     let local_candidates = Arc::new(target.candidate_bases);
 
@@ -429,126 +507,230 @@ pub fn run_open(
     }
 
     let stop = Arc::new(AtomicBool::new(false));
+    let (event_tx, event_rx) = mpsc::sync_channel::<GateLoopEvent>(8);
     let stop_sig = Arc::clone(&stop);
+    let sig_tx = event_tx.clone();
     let _ = ctrlc::set_handler(move || {
         stop_sig.store(true, Ordering::SeqCst);
+        let _ = sig_tx.try_send(GateLoopEvent::CtrlC);
     });
 
-    let poll_client = build_client(Duration::from_secs(35))?;
     let inflight = Arc::new(AtomicUsize::new(0));
     let verbose = ctx.verbose;
     let json_mode = ctx.json;
+    let poll_stop = Arc::clone(&stop);
+    let poll_inflight = Arc::clone(&inflight);
+    let poll_gate_id = gate_id.clone();
 
-    while !stop.load(Ordering::SeqCst) {
-        let poll_resp = match poll_client
-            .get(&poll_url)
-            .header("X-Weond-Gate-Token", connect_token.as_str())
-            .send()
-        {
-            Ok(r) => r,
+    thread::spawn(move || {
+        let poll_client = match build_client(Duration::from_secs(35)) {
+            Ok(c) => c,
             Err(err) => {
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                verbose_log(verbose, &format!("gate poll transient error: {err}"));
-                thread::sleep(Duration::from_secs(1));
-                continue;
+                let _ = event_tx.try_send(GateLoopEvent::Error(err));
+                return;
             }
         };
 
-        match poll_resp.status() {
-            StatusCode::NO_CONTENT => continue,
-            StatusCode::GONE | StatusCode::UNAUTHORIZED => {
-                if !json_mode {
-                    eprintln!("Weond Gate closed by server (expired or revoked).");
-                }
-                return Ok(());
-            }
-            StatusCode::OK => {
-                let raw = match read_bounded_body_limit(poll_resp, GATE_MAX_BODY_BYTES * 4 / 3 + 262_144) {
-                    Ok(b) => b,
-                    Err(err) => {
-                        verbose_log(verbose, &format!("gate poll read error: {err}"));
-                        continue;
+        while !poll_stop.load(Ordering::SeqCst) {
+            let poll_resp = match poll_client
+                .get(&poll_url)
+                .header("X-Weond-Gate-Token", connect_token.as_str())
+                .send()
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    if poll_stop.load(Ordering::SeqCst) {
+                        break;
                     }
-                };
-                let pending: GatePendingReq = match serde_json::from_slice(&raw) {
-                    Ok(p) => p,
-                    Err(err) => {
-                        verbose_log(verbose, &format!("gate poll decode error: {err}"));
-                        continue;
-                    }
-                };
-
-                if inflight.fetch_add(1, Ordering::SeqCst) >= GATE_MAX_INFLIGHT_REQUESTS {
-                    inflight.fetch_sub(1, Ordering::SeqCst);
-                    let _ = send_gate_response(
-                        &respond_url,
-                        &gate_id,
-                        &pending.request_id,
-                        connect_token.as_str(),
-                        &GateProxyResp {
-                            status: 503,
-                            headers: HashMap::new(),
-                            body_base64: String::new(),
-                            error: "local concurrency limit reached".to_string(),
-                        },
-                    );
+                    verbose_log(verbose, &format!("gate poll transient error: {err}"));
+                    thread::sleep(Duration::from_secs(1));
                     continue;
                 }
+            };
 
-                let inflight_ref = Arc::clone(&inflight);
-                let token_ref = Arc::clone(&connect_token);
-                let respond_url_ref = respond_url.clone();
-                let gate_id_ref = gate_id.clone();
-                let candidates_ref = Arc::clone(&local_candidates);
-                let display_ref = local_display.clone();
-
-                thread::spawn(move || {
-                    let result = forward_to_local(&candidates_ref, &pending);
+            match poll_resp.status() {
+                StatusCode::NO_CONTENT => continue,
+                StatusCode::GONE | StatusCode::UNAUTHORIZED => {
                     if !json_mode {
-                        if !result.error.is_empty() {
-                            eprintln!(
-                                "  {} {} -> {} (could not reach {}; is your local server running?)",
-                                sanitize_terminal_text(&pending.method),
-                                sanitize_terminal_text(&pending.path),
-                                result.status,
-                                display_ref
-                            );
-                        } else {
-                            eprintln!(
-                                "  {} {} -> {}",
-                                sanitize_terminal_text(&pending.method),
-                                sanitize_terminal_text(&pending.path),
-                                result.status
-                            );
-                        }
+                        eprintln!("Weond Gate closed by server (expired or revoked).");
                     }
-                    let _ = send_gate_response(
-                        &respond_url_ref,
-                        &gate_id_ref,
-                        &pending.request_id,
-                        token_ref.as_str(),
-                        &result,
+                    let _ = event_tx.try_send(GateLoopEvent::ServerClosed);
+                    return;
+                }
+                StatusCode::OK => {
+                    let raw = match read_bounded_body_limit(
+                        poll_resp,
+                        GATE_MAX_BODY_BYTES * 4 / 3 + 262_144,
+                    ) {
+                        Ok(b) => b,
+                        Err(err) => {
+                            verbose_log(verbose, &format!("gate poll read error: {err}"));
+                            continue;
+                        }
+                    };
+                    let pending: GatePendingReq = match serde_json::from_slice(&raw) {
+                        Ok(p) => p,
+                        Err(err) => {
+                            verbose_log(verbose, &format!("gate poll decode error: {err}"));
+                            continue;
+                        }
+                    };
+
+                    let Some(guard) =
+                        InflightGuard::acquire(Arc::clone(&poll_inflight), GATE_MAX_INFLIGHT_REQUESTS)
+                    else {
+                        let _ = send_gate_response(
+                            &respond_url,
+                            &poll_gate_id,
+                            &pending.request_id,
+                            connect_token.as_str(),
+                            &GateProxyResp {
+                                status: 503,
+                                headers: HashMap::new(),
+                                body_base64: String::new(),
+                                error: "local concurrency limit reached".to_string(),
+                            },
+                        );
+                        continue;
+                    };
+
+                    let token_ref = Arc::clone(&connect_token);
+                    let respond_url_ref = respond_url.clone();
+                    let gate_id_ref = poll_gate_id.clone();
+                    let candidates_ref = Arc::clone(&local_candidates);
+                    let display_ref = local_display.clone();
+
+                    thread::spawn(move || {
+                        let _guard = guard;
+                        let result = forward_to_local(&candidates_ref, &pending);
+                        if !json_mode {
+                            if !result.error.is_empty() {
+                                eprintln!(
+                                    "  {} {} -> {} (could not reach {}; is your local server running?)",
+                                    sanitize_terminal_text(&pending.method),
+                                    sanitize_terminal_text(&pending.path),
+                                    result.status,
+                                    display_ref
+                                );
+                            } else {
+                                eprintln!(
+                                    "  {} {} -> {}",
+                                    sanitize_terminal_text(&pending.method),
+                                    sanitize_terminal_text(&pending.path),
+                                    result.status
+                                );
+                            }
+                        }
+                        let _ = send_gate_response(
+                            &respond_url_ref,
+                            &gate_id_ref,
+                            &pending.request_id,
+                            token_ref.as_str(),
+                            &result,
+                        );
+                    });
+                }
+                other => {
+                    verbose_log(
+                        verbose,
+                        &format!("gate poll unexpected HTTP {}", other.as_u16()),
                     );
-                    inflight_ref.fetch_sub(1, Ordering::SeqCst);
-                });
+                    thread::sleep(Duration::from_secs(1));
+                }
             }
-            other => {
-                verbose_log(verbose, &format!("gate poll unexpected HTTP {}", other.as_u16()));
-                thread::sleep(Duration::from_secs(1));
-            }
+        }
+    });
+
+    match event_rx.recv() {
+        Ok(GateLoopEvent::ServerClosed) => return Ok(()),
+        Ok(GateLoopEvent::Error(err)) => return Err(err),
+        Ok(GateLoopEvent::CtrlC) | Err(_) => {
+            stop.store(true, Ordering::SeqCst);
         }
     }
 
     if !json_mode {
         eprintln!("\nClosing Weond Gate {}...", sanitize_terminal_text(&gate_id));
     }
+    let drain_deadline = Instant::now() + Duration::from_millis(500);
+    while inflight.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
     let _ = close_gate_remote(ctx, auth.access_token.as_str(), &gate_id);
     if !json_mode {
         eprintln!("Weond Gate closed.");
     }
     Ok(())
+}
+
+fn collect_connection_nominated_headers<'a>(
+    headers: impl Iterator<Item = (&'a str, &'a str)>,
+) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for (name, val) in headers {
+        if name.eq_ignore_ascii_case("connection") {
+            for token in val.split(',') {
+                let clean = token.trim().to_ascii_lowercase();
+                if !clean.is_empty() {
+                    out.insert(clean);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_hop_by_hop_or_gate_token(lower_name: &str, connection_nominated: &HashSet<String>) -> bool {
+    lower_name == "x-weond-gate-token"
+        || HOP_BY_HOP_HEADERS.contains(&lower_name)
+        || connection_nominated.contains(lower_name)
+}
+
+fn filter_forward_request_headers(headers: &HashMap<String, Vec<String>>) -> Vec<(String, String)> {
+    let nominated = collect_connection_nominated_headers(
+        headers
+            .iter()
+            .flat_map(|(k, vals)| vals.iter().map(move |v| (k.as_str(), v.as_str()))),
+    );
+    let mut out = Vec::new();
+    for (name, vals) in headers {
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "host" | "content-length" | "accept-encoding"
+        ) || is_hop_by_hop_or_gate_token(&lower, &nominated)
+        {
+            continue;
+        }
+        for v in vals {
+            out.push((name.clone(), v.clone()));
+        }
+    }
+    out
+}
+
+fn filter_proxy_response_headers(
+    headers: &reqwest::header::HeaderMap,
+) -> HashMap<String, Vec<String>> {
+    let nominated = collect_connection_nominated_headers(
+        headers
+            .iter()
+            .filter_map(|(k, v)| v.to_str().ok().map(|s| (k.as_str(), s))),
+    );
+    let mut resp_headers: HashMap<String, Vec<String>> = HashMap::new();
+    for (k, v) in headers {
+        let lower = k.as_str().to_ascii_lowercase();
+        if is_hop_by_hop_or_gate_token(&lower, &nominated) {
+            continue;
+        }
+        if let Ok(val_str) = v.to_str() {
+            resp_headers
+                .entry(k.as_str().to_string())
+                .or_default()
+                .push(val_str.to_string());
+        }
+    }
+    resp_headers
 }
 
 fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GateProxyResp {
@@ -593,20 +775,11 @@ fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GatePr
         let target_url = format!("{local_base}{clean_path}");
         let mut builder = local_client.request(method.clone(), &target_url);
 
-        for (name, vals) in &req.headers {
-            let lower = name.to_ascii_lowercase();
-            if matches!(
-                lower.as_str(),
-                "host" | "connection" | "content-length" | "transfer-encoding" | "accept-encoding"
-            ) {
-                continue;
-            }
-            if let Ok(hdr_name) = HeaderName::from_bytes(name.as_bytes()) {
-                for v in vals {
-                    if let Ok(hdr_val) = HeaderValue::from_str(v) {
-                        builder = builder.header(hdr_name.clone(), hdr_val);
-                    }
-                }
+        for (name, val) in filter_forward_request_headers(&req.headers) {
+            if let Ok(hdr_name) = HeaderName::from_bytes(name.as_bytes())
+                && let Ok(hdr_val) = HeaderValue::from_str(&val)
+            {
+                builder = builder.header(hdr_name, hdr_val);
             }
         }
         if let Some(ref bytes) = decoded_body {
@@ -638,15 +811,7 @@ fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GatePr
     };
 
     let status = resp.status().as_u16();
-    let mut resp_headers: HashMap<String, Vec<String>> = HashMap::new();
-    for (k, v) in resp.headers() {
-        if let Ok(val_str) = v.to_str() {
-            resp_headers
-                .entry(k.as_str().to_string())
-                .or_default()
-                .push(val_str.to_string());
-        }
-    }
+    let resp_headers = filter_proxy_response_headers(resp.headers());
 
     let resp_bytes = match read_bounded_body_limit(resp, GATE_MAX_BODY_BYTES) {
         Ok(b) => b,
@@ -672,6 +837,13 @@ fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GatePr
     }
 }
 
+fn build_respond_url(respond_url: &str, gate_id: &str, request_id: &str) -> String {
+    let sep = if respond_url.contains('?') { '&' } else { '?' };
+    let enc_gate = utf8_percent_encode(gate_id, URL_UNRESERVED_SET);
+    let enc_req = utf8_percent_encode(request_id, URL_UNRESERVED_SET);
+    format!("{respond_url}{sep}gateId={enc_gate}&requestId={enc_req}")
+}
+
 fn send_gate_response(
     respond_url: &str,
     gate_id: &str,
@@ -680,8 +852,7 @@ fn send_gate_response(
     payload: &GateProxyResp,
 ) -> Result<()> {
     let client = build_client(Duration::from_secs(20))?;
-    let sep = if respond_url.contains('?') { '&' } else { '?' };
-    let url = format!("{respond_url}{sep}gateId={gate_id}&requestId={request_id}");
+    let url = build_respond_url(respond_url, gate_id, request_id);
     let _ = client
         .post(&url)
         .header("X-Weond-Gate-Token", token)
@@ -744,11 +915,11 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if clean.len() % 4 != 0 {
+    if !clean.len().is_multiple_of(4) {
         bail!("invalid base64 length");
     }
     let mut out = Vec::with_capacity((clean.len() / 4) * 3);
-    for chunk in clean.chunks_exact(4) {
+    for chunk in clean.as_chunks::<4>().0 {
         let mut vals = [0u32; 4];
         let mut pad = 0usize;
         for (i, &c) in chunk.iter().enumerate() {
@@ -841,5 +1012,148 @@ mod tests {
             let decoded = base64_decode(&encoded).unwrap();
             assert_eq!(decoded, sample);
         }
+    }
+
+    #[test]
+    fn inflight_guard_decrements_on_panic_and_enforces_cap() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let g1 = InflightGuard::acquire(Arc::clone(&counter), 2).unwrap();
+        let g2 = InflightGuard::acquire(Arc::clone(&counter), 2).unwrap();
+        assert_eq!(counter.load(Ordering::SeqCst), 2);
+        assert!(InflightGuard::acquire(Arc::clone(&counter), 2).is_none());
+
+        drop(g1);
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        let panic_counter = Arc::clone(&counter);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _g = InflightGuard::acquire(panic_counter, 2).unwrap();
+            panic!("simulated worker panic");
+        }));
+        assert!(res.is_err());
+        assert_eq!(counter.load(Ordering::SeqCst), 1);
+
+        drop(g2);
+        assert_eq!(counter.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn strips_gate_token_and_hop_by_hop_headers_both_directions() {
+        let mut req_headers = HashMap::new();
+        req_headers.insert("X-Weond-Gate-Token".into(), vec!["secret_tok".into()]);
+        req_headers.insert("Connection".into(), vec!["keep-alive, x-custom-hop".into()]);
+        req_headers.insert("X-Custom-Hop".into(), vec!["drop-me".into()]);
+        req_headers.insert("Keep-Alive".into(), vec!["timeout=5".into()]);
+        req_headers.insert("Proxy-Authenticate".into(), vec!["Basic".into()]);
+        req_headers.insert("Proxy-Authorization".into(), vec!["secret".into()]);
+        req_headers.insert("TE".into(), vec!["trailers".into()]);
+        req_headers.insert("Trailers".into(), vec!["X-Checksum".into()]);
+        req_headers.insert("Transfer-Encoding".into(), vec!["chunked".into()]);
+        req_headers.insert("Upgrade".into(), vec!["websocket".into()]);
+        req_headers.insert("Host".into(), vec!["public.weond.app".into()]);
+        req_headers.insert("X-Forwarded-For".into(), vec!["1.2.3.4".into()]);
+        req_headers.insert("Accept".into(), vec!["application/json".into()]);
+
+        let filtered_req = filter_forward_request_headers(&req_headers);
+        assert_eq!(filtered_req.len(), 2);
+        let req_keys: HashSet<String> = filtered_req
+            .iter()
+            .map(|(k, _)| k.to_ascii_lowercase())
+            .collect();
+        assert!(req_keys.contains("x-forwarded-for"));
+        assert!(req_keys.contains("accept"));
+        assert!(!req_keys.contains("x-weond-gate-token"));
+        assert!(!req_keys.contains("x-custom-hop"));
+
+        let mut resp_map = reqwest::header::HeaderMap::new();
+        resp_map.insert("x-weond-gate-token", "leak".parse().unwrap());
+        resp_map.insert("connection", "x-resp-hop, upgrade".parse().unwrap());
+        resp_map.insert("x-resp-hop", "drop".parse().unwrap());
+        resp_map.insert("keep-alive", "timeout=5".parse().unwrap());
+        resp_map.insert("proxy-authenticate", "Basic".parse().unwrap());
+        resp_map.insert("proxy-authorization", "secret".parse().unwrap());
+        resp_map.insert("te", "trailers".parse().unwrap());
+        resp_map.insert("trailers", "X-Sig".parse().unwrap());
+        resp_map.insert("transfer-encoding", "chunked".parse().unwrap());
+        resp_map.insert("upgrade", "h2c".parse().unwrap());
+        resp_map.insert("content-type", "application/json".parse().unwrap());
+        resp_map.insert("x-app-version", "1.0".parse().unwrap());
+
+        let filtered_resp = filter_proxy_response_headers(&resp_map);
+        assert_eq!(filtered_resp.len(), 2);
+        assert!(filtered_resp.contains_key("content-type"));
+        assert!(filtered_resp.contains_key("x-app-version"));
+        assert!(!filtered_resp.contains_key("x-weond-gate-token"));
+        assert!(!filtered_resp.contains_key("x-resp-hop"));
+        assert!(!filtered_resp.contains_key("connection"));
+    }
+
+    #[test]
+    fn build_respond_url_percent_encodes_query_params() {
+        assert_eq!(
+            build_respond_url("https://gate.weond.app/respond", "gate_e2e_1", "req_1"),
+            "https://gate.weond.app/respond?gateId=gate_e2e_1&requestId=req_1"
+        );
+        assert_eq!(
+            build_respond_url(
+                "https://gate.weond.app/respond?v=1",
+                "g&admin=true",
+                "r/1 2#x"
+            ),
+            "https://gate.weond.app/respond?v=1&gateId=g%26admin%3Dtrue&requestId=r%2F1%202%23x"
+        );
+    }
+
+    #[test]
+    fn resolves_effective_workspace_from_explicit_or_cli_config() {
+        let cfg = crate::config::CliConfig {
+            default_workspace_id: Some("ws-default-1".into()),
+            default_workspace_slug: Some("acme".into()),
+        };
+        assert_eq!(
+            resolve_effective_workspace_with(Some(" ws-explicit "), Some(&cfg)).as_deref(),
+            Some("ws-explicit")
+        );
+        assert_eq!(
+            resolve_effective_workspace_with(None, Some(&cfg)).as_deref(),
+            Some("ws-default-1")
+        );
+        let slug_only = crate::config::CliConfig {
+            default_workspace_id: None,
+            default_workspace_slug: Some("acme".into()),
+        };
+        assert_eq!(
+            resolve_effective_workspace_with(None, Some(&slug_only)).as_deref(),
+            Some("acme")
+        );
+        assert_eq!(resolve_effective_workspace_with(None, None), None);
+    }
+
+    #[test]
+    fn validates_gate_callback_urls_before_sending_token() {
+        assert!(
+            validate_gate_callback_url(
+                "https://gate.weond.app/poll",
+                "https://gate.weond.app",
+                "https://api.weond.com"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "https://evil.example.com/steal",
+                "https://gate.weond.app",
+                "https://api.weond.com"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "http://gate.weond.app/poll",
+                "https://gate.weond.app",
+                "https://api.weond.com"
+            )
+            .is_err()
+        );
     }
 }

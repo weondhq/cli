@@ -1,9 +1,53 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use zeroize::{Zeroize, Zeroizing};
+
+pub const MAX_CONFIG_FILE_BYTES: usize = 64 * 1024; // 64 KiB
+
+fn read_bounded_regular_file(
+    path: &Path,
+    max_bytes: usize,
+    missing_label: &str,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let sym_meta = fs::symlink_metadata(path)
+        .with_context(|| format!("{missing_label} at {}", path.display()))?;
+    if sym_meta.file_type().is_symlink() {
+        bail!("refusing symlinked file at {}", path.display());
+    }
+    if !sym_meta.file_type().is_file() {
+        bail!("refusing non-regular file at {}", path.display());
+    }
+    if sym_meta.len() > max_bytes as u64 {
+        bail!(
+            "file at {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        );
+    }
+
+    let file = fs::File::open(path)
+        .with_context(|| format!("failed to open {}", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("failed to inspect {}", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!("refusing non-regular file at {}", path.display());
+    }
+
+    let mut buf = Zeroizing::new(Vec::new());
+    file.take((max_bytes + 1) as u64)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if buf.len() > max_bytes {
+        bail!(
+            "file at {} exceeds maximum allowed size ({max_bytes} bytes)",
+            path.display()
+        );
+    }
+    Ok(buf)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Zeroize)]
 #[zeroize(drop)]
@@ -97,15 +141,22 @@ pub fn load_cli_config() -> Result<CliConfig> {
 }
 
 pub fn load_cli_config_from(path: &Path) -> Result<CliConfig> {
-    if !path.exists() {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(CliConfig::default());
+        }
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", path.display()));
+        }
+    }
+    let raw = read_bounded_regular_file(path, MAX_CONFIG_FILE_BYTES, "failed to read config")?;
+    let text = std::str::from_utf8(&raw)
+        .with_context(|| format!("CLI config at {} is not valid UTF-8", path.display()))?;
+    if text.trim().is_empty() {
         return Ok(CliConfig::default());
     }
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    if raw.trim().is_empty() {
-        return Ok(CliConfig::default());
-    }
-    serde_json::from_str(&raw)
+    serde_json::from_str(text)
         .with_context(|| format!("malformed CLI config at {}", path.display()))
 }
 
@@ -153,6 +204,19 @@ pub fn save_cli_config_at(path: &Path, cfg: &CliConfig) -> Result<()> {
         let mut file = opts
             .open(&tmp_path)
             .with_context(|| format!("failed to open {} for writing", tmp_path.display()))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .with_context(|| {
+                    format!(
+                        "failed to enforce 0600 permissions on {}",
+                        tmp_path.display()
+                    )
+                })?;
+        }
+
         file.write_all(&payload)
             .with_context(|| format!("failed to write config to {}", tmp_path.display()))?;
         file.sync_all()
@@ -255,9 +319,7 @@ pub fn load_token() -> Result<StoredToken> {
 }
 
 pub fn load_token_from(path: &Path) -> Result<StoredToken> {
-    let raw = Zeroizing::new(
-        fs::read(path).with_context(|| format!("credentials not found at {}", path.display()))?,
-    );
+    let raw = read_bounded_regular_file(path, MAX_CONFIG_FILE_BYTES, "credentials not found")?;
     let token: StoredToken =
         serde_json::from_slice(&raw).context("stored credentials file is malformed")?;
     if token.access_token.trim().is_empty() {
@@ -365,6 +427,73 @@ mod tests {
             default_workspace_slug: Some("acme".into()),
         };
         save_cli_config_at(&path, &cfg).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let file_mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            let dir_mode = fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(file_mode, 0o600);
+            assert_eq!(dir_mode, 0o700);
+        }
         assert_eq!(load_cli_config_from(&path).unwrap(), cfg);
+    }
+
+    #[test]
+    fn rejects_oversized_and_non_regular_config_and_token_files() {
+        let tmp = tempdir().unwrap();
+
+        let big_cfg = tmp.path().join("big_config.json");
+        let big_tok = tmp.path().join("big_token.json");
+        let oversized = vec![b' '; MAX_CONFIG_FILE_BYTES + 1];
+        fs::write(&big_cfg, &oversized).unwrap();
+        fs::write(&big_tok, &oversized).unwrap();
+
+        let cfg_err = load_cli_config_from(&big_cfg).unwrap_err();
+        assert!(cfg_err.to_string().contains("exceeds maximum allowed size"));
+        let tok_err = load_token_from(&big_tok).unwrap_err();
+        assert!(tok_err.to_string().contains("exceeds maximum allowed size"));
+
+        let dir_path = tmp.path().join("dir_as_file");
+        fs::create_dir_all(&dir_path).unwrap();
+        assert!(
+            load_cli_config_from(&dir_path)
+                .unwrap_err()
+                .to_string()
+                .contains("non-regular file")
+        );
+        assert!(
+            load_token_from(&dir_path)
+                .unwrap_err()
+                .to_string()
+                .contains("non-regular file")
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let target = tmp.path().join("real.json");
+            fs::write(&target, br#"{"access_token":"tok"}"#).unwrap();
+            let sym_cfg = tmp.path().join("sym_config.json");
+            let sym_tok = tmp.path().join("sym_token.json");
+            symlink(&target, &sym_cfg).unwrap();
+            symlink(&target, &sym_tok).unwrap();
+
+            assert!(
+                load_cli_config_from(&sym_cfg)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("symlinked file")
+            );
+            assert!(
+                load_token_from(&sym_tok)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("symlinked file")
+            );
+        }
     }
 }

@@ -1,5 +1,5 @@
 use crate::commands::Context;
-use crate::http::{build_client, read_bounded_body, verbose_log};
+use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::StatusCode;
@@ -89,9 +89,8 @@ pub fn run(ctx: &Context) -> Result<()> {
     }
     if status != StatusCode::OK {
         bail!(
-            "unable to retrieve account info (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "unable to retrieve account info ({})",
+            format_rest_error(status, &body)
         );
     }
 

@@ -2,10 +2,37 @@ use crate::cli::EnvTarget;
 use crate::commands::{Context, resolve_project};
 use crate::http::graphql_request;
 use crate::sanitize::sanitize_terminal_text;
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use serde_json::json;
 use std::io::Read;
 use zeroize::Zeroizing;
+
+const ARGV_VALUE_WARNING: &str = "Warning: passing an environment variable value on the command line may expose secrets in the process list or shell history; prefer '--value-stdin'.";
+
+fn resolve_env_value<R: Read, W: std::io::Write>(
+    value: Option<&str>,
+    value_stdin: bool,
+    mut stdin_reader: R,
+    mut warn_writer: W,
+) -> Result<Zeroizing<String>> {
+    if value_stdin {
+        let mut raw = Zeroizing::new(String::new());
+        stdin_reader
+            .read_to_string(&mut raw)
+            .context("failed to read environment variable value from stdin")?;
+        if raw.ends_with('\n') {
+            raw.pop();
+            if raw.ends_with('\r') {
+                raw.pop();
+            }
+        }
+        Ok(raw)
+    } else {
+        let raw = value.context("missing value; pass a value argument or --value-stdin")?;
+        let _ = writeln!(warn_writer, "{ARGV_VALUE_WARNING}");
+        Ok(Zeroizing::new(raw.to_string()))
+    }
+}
 
 pub fn run_list(
     ctx: &Context,
@@ -106,24 +133,9 @@ pub fn run_set(
     project_slug: Option<&str>,
     env_target: Option<EnvTarget>,
 ) -> Result<()> {
-    let clean_key = key.trim();
-    if clean_key.is_empty() {
-        bail!("environment variable key cannot be empty");
-    }
-    let resolved_value: Zeroizing<String> = if value_stdin {
-        let mut raw = Zeroizing::new(String::new());
-        std::io::stdin()
-            .read_to_string(&mut raw)
-            .context("failed to read environment variable value from stdin")?;
-        let trimmed = raw
-            .strip_suffix("\r\n")
-            .or_else(|| raw.strip_suffix('\n'))
-            .unwrap_or(&raw);
-        Zeroizing::new(trimmed.to_string())
-    } else {
-        let raw = value.context("missing value; pass a value argument or --value-stdin")?;
-        Zeroizing::new(raw.to_string())
-    };
+    let clean_key = super::validate_env_key(key)?;
+    let resolved_value =
+        resolve_env_value(value, value_stdin, std::io::stdin(), std::io::stderr())?;
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
 
@@ -155,6 +167,7 @@ pub fn run_set(
         query,
         variables,
     )?;
+    drop(resolved_value);
 
     if ctx.json {
         return ctx.print_json(&json!({
@@ -168,13 +181,13 @@ pub fn run_set(
     match env_target {
         Some(target) => println!(
             "Saved environment variable '{}' on project '{}' ({}).",
-            sanitize_terminal_text(clean_key),
+            sanitize_terminal_text(&clean_key),
             sanitize_terminal_text(&project.slug),
             target.as_str()
         ),
         None => println!(
             "Saved environment variable '{}' on project '{}'.",
-            sanitize_terminal_text(clean_key),
+            sanitize_terminal_text(&clean_key),
             sanitize_terminal_text(&project.slug)
         ),
     }
@@ -187,10 +200,7 @@ pub fn run_rm(
     project_slug: Option<&str>,
     env_target: Option<EnvTarget>,
 ) -> Result<()> {
-    let clean_key = key.trim();
-    if clean_key.is_empty() {
-        bail!("environment variable key cannot be empty");
-    }
+    let clean_key = super::validate_env_key(key)?;
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
 
@@ -233,15 +243,82 @@ pub fn run_rm(
     match env_target {
         Some(target) => println!(
             "Removed environment variable '{}' from project '{}' ({}).",
-            sanitize_terminal_text(clean_key),
+            sanitize_terminal_text(&clean_key),
             sanitize_terminal_text(&project.slug),
             target.as_str()
         ),
         None => println!(
             "Removed environment variable '{}' from project '{}'.",
-            sanitize_terminal_text(clean_key),
+            sanitize_terminal_text(&clean_key),
             sanitize_terminal_text(&project.slug)
         ),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_invalid_env_keys_on_set_and_rm() {
+        let ctx = Context {
+            api_base: "https://api.weond.com".into(),
+            json: false,
+            verbose: false,
+            token_override: Some(Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        for bad_key in ["", "   ", "1BAD", "BAD-KEY", "BAD KEY"] {
+            assert!(
+                run_set(&ctx, bad_key, Some("val"), false, Some("app"), None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid environment variable key")
+            );
+            assert!(
+                run_rm(&ctx, bad_key, Some("app"), None)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("invalid environment variable key")
+            );
+        }
+    }
+
+    #[test]
+    fn positional_value_warns_and_stdin_strips_single_trailing_newline() {
+        let mut warn_buf = Vec::new();
+        let val = resolve_env_value(
+            Some("my-secret"),
+            false,
+            std::io::empty(),
+            &mut warn_buf,
+        )
+        .unwrap();
+        assert_eq!(val.as_str(), "my-secret");
+        let warning = String::from_utf8(warn_buf).unwrap();
+        assert!(warning.contains("--value-stdin"));
+
+        let mut warn_stdin = Vec::new();
+        let stdin_val = resolve_env_value(
+            None,
+            true,
+            std::io::Cursor::new(b"stdin-secret\r\n"),
+            &mut warn_stdin,
+        )
+        .unwrap();
+        assert_eq!(stdin_val.as_str(), "stdin-secret");
+        assert!(warn_stdin.is_empty());
+
+        let mut warn_lf = Vec::new();
+        let lf_val = resolve_env_value(
+            None,
+            true,
+            std::io::Cursor::new(b"line1\nline2\n"),
+            &mut warn_lf,
+        )
+        .unwrap();
+        assert_eq!(lf_val.as_str(), "line1\nline2");
+        assert!(warn_lf.is_empty());
+    }
 }

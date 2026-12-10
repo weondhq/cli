@@ -1784,3 +1784,1564 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
     ingress_handle.join().unwrap();
     assert!(ingress_responded.load(std::sync::atomic::Ordering::SeqCst));
 }
+
+#[test]
+fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+
+    // 1. Invalid --since MUST fail with exit 1 BEFORE making any network request.
+    let no_net_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let no_net_addr = no_net_listener.local_addr().unwrap();
+    no_net_listener.set_nonblocking(true).unwrap();
+    let bad_since = weonc_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_logs_test_secret")
+        .args([
+            "--api",
+            &format!("http://{no_net_addr}"),
+            "logs",
+            "dep-1",
+            "--runtime",
+            "--since",
+            "not-a-timestamp",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_since.status.success());
+    assert!(
+        no_net_listener.accept().is_err(),
+        "--since validation must reject before hitting network"
+    );
+    let bad_since_stderr = String::from_utf8_lossy(&bad_since.stderr);
+    assert!(bad_since_stderr.contains("invalid --since timestamp"));
+    assert!(!bad_since_stderr.contains("pat_logs_test_secret"));
+
+    // 2. Combined mock server for:
+    //    A. `logs active-app` -> 404 on slug -> GET /api/projects (activeDeploymentId) -> build logs
+    //    B. `logs queued-app` -> 404 on slug -> GET /api/projects (no activeDeploymentId) -> WorkspaceCatalog -> queued dep logs
+    //    C. `logs dep-rt-int --runtime --json` -> numeric integer `"id": 123`
+    //    D. `logs active-app --runtime` fallback on HTTP 400, 404, AND 500
+    //    E. `logs dep-term-empty --follow --json` -> terminal 0-log JSON payload
+    //    F. `logs dep-empty-id-dedup --follow` -> empty-ID dedup across polls
+    let call_counts = Arc::new(Mutex::new(std::collections::HashMap::<String, usize>::new()));
+    let counts_ref = Arc::clone(&call_counts);
+
+    let server = spawn_mock_server(20, move |_idx, req| {
+        if req.method == "GET" && req.path == "/api/projects" {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "projects": [
+                            {
+                                "id": "proj-active",
+                                "slug": "active-app",
+                                "workspaceId": "ws-1",
+                                "activeDeploymentId": "dep-active-1"
+                            },
+                            {
+                                "id": "proj-queued",
+                                "slug": "queued-app",
+                                "workspaceId": "ws-1",
+                                "activeDeploymentId": null
+                            }
+                        ]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["operationName"], "WorkspaceCatalog");
+            return (
+                200,
+                json!({
+                    "data": {
+                        "catalog": {
+                            "projects": [{
+                                "id": "proj-queued",
+                                "slug": "queued-app",
+                                "activeDeploymentId": null,
+                                "deployments": [
+                                    { "id": "dep-queued-old", "status": "queued", "createdAt": "2026-12-09T09:00:00Z" },
+                                    { "id": "dep-queued-latest", "status": "queued", "createdAt": "2026-12-09T11:00:00Z" }
+                                ]
+                            }]
+                        }
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/deployments/active%2Dapp/logs") {
+            return (
+                404,
+                json!({ "error": { "message": "Deployment not found." } }).to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/deployments/queued%2Dapp/logs") {
+            return (
+                404,
+                json!({ "error": { "message": "Deployment not found." } }).to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/deployments/dep%2Dactive%2D1/logs") {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "status": "ready",
+                        "logs": [{ "id": "10", "stream": "stdout", "message": "active-build-line", "createdAt": "2026-12-09T10:00:00Z" }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/deployments/dep%2Dqueued%2Dlatest/logs")
+        {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "status": "queued",
+                        "logs": [{ "id": "1", "stream": "stdout", "message": "queued-waiting", "createdAt": "2026-12-09T11:00:01Z" }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/req/deployments/dep%2Drt%2Dint/logs/runtime")
+        {
+            return (
+                200,
+                json!({
+                    "status": "ok",
+                    "mode": "local",
+                    "logs": [{ "id": 123, "stream": "stdout", "message": "numeric-id-log", "createdAt": "2026-12-09T11:05:00Z" }]
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/req/deployments/active%2Dapp/logs/runtime")
+        {
+            let mut map = counts_ref.lock().unwrap();
+            let c = map.entry("active-rt-err".to_string()).or_insert(0);
+            let status = match *c {
+                0 => 400,
+                1 => 404,
+                _ => 500,
+            };
+            *c += 1;
+            return (
+                status,
+                json!({ "error": { "message": "invalid deployment id" } }).to_string(),
+            );
+        }
+        if req.method == "GET"
+            && req.path.starts_with("/req/deployments/dep%2Dactive%2D1/logs/runtime")
+        {
+            return (
+                200,
+                json!({
+                    "status": "ok",
+                    "mode": "cloudflare",
+                    "logs": [{ "id": 456, "stream": "stdout", "message": "fallback-rt-ok", "createdAt": "2026-12-09T11:06:00Z" }]
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET"
+            && req.path.starts_with("/api/deployments/dep%2Dterm%2Dempty/logs")
+        {
+            return (
+                200,
+                json!({
+                    "data": { "status": "ready", "logs": [] }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET"
+            && req.path.starts_with("/api/deployments/dep%2Dempty%2Did%2Ddedup/logs")
+        {
+            let mut map = counts_ref.lock().unwrap();
+            let poll_idx = map.entry("dedup".to_string()).or_insert(0);
+            let resp = if *poll_idx == 0 {
+                (
+                    200,
+                    json!({
+                        "data": {
+                            "status": "building",
+                            "logs": [
+                                { "id": "", "stream": "stdout", "message": "dup-empty-line", "createdAt": "2026-12-09T12:00:00Z" },
+                                { "id": "", "stream": "stdout", "message": "dup-empty-line", "createdAt": "2026-12-09T12:00:00Z" }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                )
+            } else {
+                (
+                    200,
+                    json!({
+                        "data": {
+                            "status": "ready",
+                            "logs": [
+                                { "id": "", "stream": "stdout", "message": "dup-empty-line", "createdAt": "2026-12-09T12:00:00Z" },
+                                { "id": "", "stream": "stdout", "message": "dup-empty-line", "createdAt": "2026-12-09T12:00:00Z" },
+                                { "id": "", "stream": "stdout", "message": "final-empty-line", "createdAt": "2026-12-09T12:00:01Z" }
+                            ]
+                        }
+                    })
+                    .to_string(),
+                )
+            };
+            *poll_idx += 1;
+            return resp;
+        }
+        panic!("unexpected request: {} {}", req.method, req.path);
+    });
+
+    let run = |args: &[&str]| {
+        weonc_cmd(&cfg_dir, &work_dir)
+            .env("WEOND_TOKEN", "pat_logs_test_secret")
+            .arg("--api")
+            .arg(&server.base_url)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    // A. Active deployment resolution
+    let a = run(&["logs", "active-app"]);
+    assert!(a.status.success(), "{}", String::from_utf8_lossy(&a.stderr));
+    assert!(String::from_utf8_lossy(&a.stdout).contains("active-build-line"));
+
+    // B. Queued deployment without activeDeploymentId via WorkspaceCatalog fallback
+    let b = run(&["logs", "queued-app"]);
+    assert!(b.status.success(), "{}", String::from_utf8_lossy(&b.stderr));
+    assert!(String::from_utf8_lossy(&b.stdout).contains("queued-waiting"));
+
+    // C. Runtime logs numeric integer id deserialization
+    let c = run(&["--json", "logs", "dep-rt-int", "--runtime"]);
+    assert!(c.status.success(), "{}", String::from_utf8_lossy(&c.stderr));
+    let c_json: Value = serde_json::from_slice(&c.stdout).unwrap();
+    assert_eq!(c_json["logs"][0]["id"], "123");
+    assert_eq!(c_json["logs"][0]["message"], "numeric-id-log");
+
+    // D. Runtime logs slug fallback on 400, 404, and 500
+    for attempt in 0..3 {
+        let d = run(&["--json", "logs", "active-app", "--runtime"]);
+        assert!(
+            d.status.success(),
+            "attempt {attempt} failed: {}",
+            String::from_utf8_lossy(&d.stderr)
+        );
+        let d_json: Value = serde_json::from_slice(&d.stdout).unwrap();
+        assert_eq!(d_json["deploymentId"], "dep-active-1");
+        assert_eq!(d_json["logs"][0]["id"], "456");
+    }
+
+    // E. --follow --json on terminal deployment with 0 logs emits valid JSON
+    let e = run(&["--json", "logs", "dep-term-empty", "--follow"]);
+    assert!(e.status.success(), "{}", String::from_utf8_lossy(&e.stderr));
+    let e_json: Value = serde_json::from_slice(&e.stdout).unwrap();
+    assert_eq!(e_json["deploymentId"], "dep-term-empty");
+    assert_eq!(e_json["status"], "ready");
+    assert_eq!(e_json["logs"], json!([]));
+
+    // F. --follow deduplicates empty-ID entries across polls
+    let f = run(&["logs", "dep-empty-id-dedup", "--follow"]);
+    assert!(f.status.success(), "{}", String::from_utf8_lossy(&f.stderr));
+    let f_stdout = String::from_utf8_lossy(&f.stdout);
+    assert_eq!(f_stdout.matches("dup-empty-line").count(), 2);
+    assert_eq!(f_stdout.matches("final-empty-line").count(), 1);
+}
+
+#[test]
+fn workers_catalog_fallback_status_enable_and_disable() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // 0: workers list -> GET /api/projects (omits cfMode)
+    // 1: workers list -> POST /req WorkspaceCatalog (returns background_worker)
+    // 2: workers status -p bot-1 -> GET /api/projects
+    // 3: workers status -p bot-1 -> POST /req WorkspaceCatalog
+    // 4: workers enable -p web-1 --start-command "node bot.js" -> GET /api/projects
+    // 5: workers enable -> POST /req UpdateProject (cfMode=background_worker, port=0)
+    // 6: workers disable -p bot-1 --port 3000 -> GET /api/projects
+    // 7: workers disable -> POST /req UpdateProject (cfMode=containers, port=3000)
+    let server = spawn_mock_server(8, |_idx, req| {
+        if req.method == "GET" && req.path == "/api/projects" {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "projects": [
+                            { "id": "p-web", "slug": "web-1", "name": "Web", "workspaceId": "ws-1" },
+                            { "id": "p-bot", "slug": "bot-1", "name": "Bot", "workspaceId": "ws-1" }
+                        ]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            match body["operationName"].as_str().unwrap_or("") {
+                "WorkspaceCatalog" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "catalog": {
+                                    "projects": [
+                                        {
+                                            "id": "p-web",
+                                            "slug": "web-1",
+                                            "cfMode": "containers",
+                                            "regionPolicy": "global"
+                                        },
+                                        {
+                                            "id": "p-bot",
+                                            "slug": "bot-1",
+                                            "cfMode": "background_worker",
+                                            "regionPolicy": "eu",
+                                            "privateServiceHost": "bot-1.internal",
+                                            "activeDeploymentId": "dep-bot-1",
+                                            "activeDeploymentStatus": "ready",
+                                            "startCommand": "python bot.py"
+                                        }
+                                    ]
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "UpdateProject" => {
+                    let input = &body["variables"]["input"];
+                    let proj_id = body["variables"]["id"].as_str().unwrap_or("");
+                    if proj_id == "p-web" {
+                        assert_eq!(input["cfMode"], "background_worker");
+                        assert_eq!(input["port"], 0);
+                        assert_eq!(input["startCommand"], "node bot.js");
+                    } else {
+                        assert_eq!(proj_id, "p-bot");
+                        assert_eq!(input["cfMode"], "containers");
+                        assert_eq!(input["port"], 3000);
+                    }
+                    return (
+                        200,
+                        json!({ "data": { "updateProject": { "id": proj_id } } }).to_string(),
+                    );
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        }
+        panic!("unexpected request {} {}", req.method, req.path);
+    });
+
+    let run = |args: &[&str]| {
+        weonc_cmd(&cfg_dir, tmp.path())
+            .env("WEOND_TOKEN", "pat_worker_tok")
+            .arg("--api")
+            .arg(&server.base_url)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let list = run(&["--json", "workers", "list"]);
+    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    let list_json: Value = serde_json::from_slice(&list.stdout).unwrap();
+    let workers = list_json["workers"].as_array().unwrap();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0]["slug"], "bot-1");
+    assert_eq!(workers[0]["cfMode"], "background_worker");
+
+    let st = run(&["--json", "workers", "status", "-p", "bot-1"]);
+    assert!(st.status.success());
+    let st_json: Value = serde_json::from_slice(&st.stdout).unwrap();
+    assert_eq!(st_json["isBackgroundWorker"], true);
+    assert_eq!(st_json["portless"], true);
+    assert_eq!(st_json["alwaysOn"], true);
+
+    let en = run(&[
+        "--json",
+        "workers",
+        "enable",
+        "-p",
+        "web-1",
+        "--start-command",
+        "node bot.js",
+    ]);
+    assert!(en.status.success());
+    let en_json: Value = serde_json::from_slice(&en.stdout).unwrap();
+    assert_eq!(en_json["cfMode"], "background_worker");
+    assert_eq!(en_json["port"], 0);
+
+    let dis = run(&["--json", "workers", "disable", "-p", "bot-1", "--port", "3000"]);
+    assert!(dis.status.success());
+    let dis_json: Value = serde_json::from_slice(&dis.stdout).unwrap();
+    assert_eq!(dis_json["cfMode"], "containers");
+    assert_eq!(dis_json["port"], 3000);
+}
+
+#[test]
+fn projects_delete_respects_default_workspace_id_when_slugs_collide() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(cfg_dir.join("weonc")).unwrap();
+    std::fs::write(
+        cfg_dir.join("weonc").join("config.json"),
+        r#"{"defaultWorkspaceId":"ws-2","defaultWorkspaceSlug":"studio"}"#,
+    )
+    .unwrap();
+
+    let server = spawn_mock_server(2, |idx, req| match idx {
+        0 => {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/api/projects");
+            (
+                200,
+                json!({
+                    "data": {
+                        "projects": [
+                            { "id": "proj-ws1", "workspaceId": "ws-1", "slug": "shared-app", "name": "Personal App" },
+                            { "id": "proj-ws2", "workspaceId": "ws-2", "slug": "shared-app", "name": "Studio App" }
+                        ]
+                    }
+                })
+                .to_string(),
+            )
+        }
+        1 => {
+            assert_eq!(req.method, "POST");
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            assert_eq!(body["operationName"], "DeleteProject");
+            assert_eq!(body["variables"]["id"], "proj-ws2");
+            (
+                200,
+                json!({ "data": { "deleteProject": { "deleted": true } } }).to_string(),
+            )
+        }
+        _ => unreachable!(),
+    });
+
+    let out = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_del_ws")
+        .args([
+            "--api",
+            &server.base_url,
+            "--json",
+            "projects",
+            "delete",
+            "shared-app",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let deleted: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(deleted["projectId"], "proj-ws2");
+    assert_eq!(deleted["deleted"], true);
+}
+
+#[test]
+fn deploy_uuid_branch_guard_and_rest_error_normalization() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // 1. deploy --branch=-bad and --branch -bad rejected locally with zero network hits
+    let no_net = TcpListener::bind("127.0.0.1:0").unwrap();
+    let no_net_addr = no_net.local_addr().unwrap();
+    no_net.set_nonblocking(true).unwrap();
+    let bad_branch_eq = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_dep_secret_123")
+        .args([
+            "--api",
+            &format!("http://{no_net_addr}"),
+            "deploy",
+            "my-app",
+            "--branch=-bad",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_branch_eq.status.success());
+    let bad_err = String::from_utf8_lossy(&bad_branch_eq.stderr);
+    assert!(bad_err.contains("cannot start with '-'"), "got: {bad_err}");
+    assert!(!bad_err.contains("pat_dep_secret_123"));
+
+    let bad_branch_space = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_dep_secret_123")
+        .args([
+            "--api",
+            &format!("http://{no_net_addr}"),
+            "deploy",
+            "my-app",
+            "--branch",
+            "-bad",
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad_branch_space.status.success());
+    assert!(no_net.accept().is_err());
+
+    // 2. deploy by UUID resolves slug and posts; HTML 502 error body is never leaked
+    let server = spawn_mock_server(3, |idx, req| match idx {
+        0 => {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/api/projects");
+            (
+                200,
+                json!({
+                    "data": {
+                        "projects": [{
+                            "id": "550e8400-e29b-41d4-a716-446655440000",
+                            "slug": "uuid-app",
+                            "workspaceId": "ws-1"
+                        }]
+                    }
+                })
+                .to_string(),
+            )
+        }
+        1 => {
+            assert_eq!(req.method, "POST");
+            assert!(req.path.contains("/api/projects/uuid"));
+            (
+                201,
+                json!({
+                    "data": {
+                        "deploymentId": "dep-uuid-99",
+                        "project": { "previewUrl": "https://uuid-app.weond.app" }
+                    }
+                })
+                .to_string(),
+            )
+        }
+        2 => (
+            502,
+            "<html><body><h1>502 Bad Gateway</h1><div>internal-upstream-stacktrace</div></body></html>".to_string(),
+        ),
+        _ => unreachable!(),
+    });
+
+    let ok_uuid = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_dep_secret_123")
+        .args([
+            "--api",
+            &server.base_url,
+            "--json",
+            "deploy",
+            "550e8400-e29b-41d4-a716-446655440000",
+        ])
+        .output()
+        .unwrap();
+    assert!(ok_uuid.status.success(), "{}", String::from_utf8_lossy(&ok_uuid.stderr));
+    let ok_json: Value = serde_json::from_slice(&ok_uuid.stdout).unwrap();
+    assert_eq!(ok_json["deploymentId"], "dep-uuid-99");
+    assert_eq!(ok_json["project"], "uuid-app");
+
+    let html_err = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_dep_secret_123")
+        .args(["--api", &server.base_url, "deploy", "uuid-app"])
+        .output()
+        .unwrap();
+    assert!(!html_err.status.success());
+    let stderr = String::from_utf8_lossy(&html_err.stderr);
+    assert!(stderr.contains("502"));
+    assert!(!stderr.contains("<html>"));
+    assert!(!stderr.contains("<body>"));
+    assert!(!stderr.contains("internal-upstream-stacktrace"));
+    assert!(!stderr.contains("pat_dep_secret_123"));
+}
+
+#[test]
+fn create_env_file_validations_modes_and_json_failure_output() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    let work_dir = tmp.path().join("work");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+    std::fs::create_dir_all(&work_dir).unwrap();
+
+    let no_net = TcpListener::bind("127.0.0.1:0").unwrap();
+    let no_net_addr = no_net.local_addr().unwrap();
+    no_net.set_nonblocking(true).unwrap();
+    let no_net_api = format!("http://{no_net_addr}");
+
+    // 1. Offline validation rejections before any network call
+    let bad_dir_env = work_dir.join("dir_env");
+    std::fs::create_dir_all(&bad_dir_env).unwrap();
+    let big_env = work_dir.join("oversized.env");
+    std::fs::write(&big_env, vec![b'X'; (1024 * 1024) + 10]).unwrap();
+
+    let offline_bad_cases: Vec<Vec<String>> = vec![
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--env-file".into(), bad_dir_env.to_string_lossy().into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--env-file".into(), big_env.to_string_lossy().into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--mode".into(), "containers".into(), "--port".into(), "0".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--mode".into(), "pages".into(), "--port".into(), "0".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--branch".into(), "-bad".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--build-command".into(), "npm run build; rm -rf /".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--install-command".into(), "npm i | cat".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--start-command".into(), "node a.js $(id)".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--release-command".into(), "sh -c `id`".into()],
+        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--container-level".into(), "level-invalid".into()],
+    ];
+
+    for case in offline_bad_cases {
+        let out = weonc_cmd(&cfg_dir, &work_dir)
+            .env("WEOND_TOKEN", "pat_create_secret")
+            .arg("--api")
+            .arg(&no_net_api)
+            .args(&case)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected failure for args {case:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert!(
+        no_net.accept().is_err(),
+        "invalid create flags must not contact API"
+    );
+
+    // 2. Valid bounded --env-file + && build command + --container-level core + all 4 modes + failed initial deploy JSON
+    let valid_env_file = work_dir.join("prod.env");
+    std::fs::write(&valid_env_file, "SECRET_API_KEY=\"env_file_secret_value_777\"\n").unwrap();
+
+    let modes = ["pages", "workers", "containers", "background_worker"];
+    let captured_modes = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let captured_modes_ref = Arc::clone(&captured_modes);
+
+    // 4 modes * 4 requests (--no-wait: Workspaces, InspectRepo, slug-check, POST /api/projects/deploy) = 16
+    // + 1 failed initial deploy (Workspaces, InspectRepo, slug-check, POST /api/projects/deploy, GET logs) = 5
+    // Total = 21 requests
+    let server = spawn_mock_server(21, move |_idx, req| {
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            match body["operationName"].as_str().unwrap_or("") {
+                "Workspaces" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "workspaces": [{
+                                    "id": "ws-1", "publicId": "wsp_1", "name": "Acme", "slug": "acme", "role": "owner"
+                                }]
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "InspectRepo" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "inspectRepo": {
+                                    "repoFullName": "weondhq/app",
+                                    "defaultBranch": "main",
+                                    "resolvedBranch": "main",
+                                    "framework": "Node.js",
+                                    "runtime": "node",
+                                    "recommendedTarget": "edge-containers",
+                                    "mode": "containers",
+                                    "port": 8080
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        }
+        if req.method == "GET" && req.path.starts_with("/api/projects/slug-check") {
+            return (200, json!({ "slug": "my-app", "status": "available" }).to_string());
+        }
+        if req.method == "POST" && req.path == "/api/projects/deploy" {
+            let payload: Value = serde_json::from_str(&req.body).unwrap();
+            captured_modes_ref.lock().unwrap().push(payload);
+            return (
+                201,
+                json!({
+                    "project": {
+                        "id": "proj-new-1",
+                        "workspaceId": "ws-1",
+                        "name": "my-app",
+                        "slug": "my-app",
+                        "primaryHost": "my-app.weond.app",
+                        "activeDeploymentId": "dep-new-1"
+                    },
+                    "previewUrl": "https://my-app.weond.app",
+                    "deploymentId": "dep-new-1"
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/deployments/dep%2Dnew%2D1/logs") {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "status": "failed",
+                        "logs": [{ "id": "1", "stream": "stderr", "message": "compile error", "createdAt": "2026-12-09T12:00:00Z" }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        panic!("unexpected request {} {}", req.method, req.path);
+    });
+
+    for mode in modes {
+        let mut args = vec![
+            "--api",
+            &server.base_url,
+            "--verbose",
+            "--json",
+            "create",
+            "--repo",
+            "weondhq/app",
+            "--mode",
+            mode,
+            "--build-command",
+            "npm ci && npm run build",
+            "--container-level",
+            "core",
+            "--env-file",
+            valid_env_file.to_str().unwrap(),
+            "--no-wait",
+        ];
+        if mode == "background_worker" {
+            args.extend(["--port", "0"]);
+        }
+        let out = weonc_cmd(&cfg_dir, &work_dir)
+            .env("WEOND_TOKEN", "pat_create_secret")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "create --mode {mode} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stdout.contains("env_file_secret_value_777"));
+        assert!(!stderr.contains("env_file_secret_value_777"));
+        assert!(!stdout.contains("pat_create_secret"));
+        assert!(!stderr.contains("pat_create_secret"));
+    }
+
+    // Failed initial deployment with --json emits structured JSON on stdout AND exits 1
+    let fail_json_out = weonc_cmd(&cfg_dir, &work_dir)
+        .env("WEOND_TOKEN", "pat_create_secret")
+        .args([
+            "--api",
+            &server.base_url,
+            "--json",
+            "create",
+            "--repo",
+            "weondhq/app",
+            "--mode",
+            "containers",
+        ])
+        .output()
+        .unwrap();
+    assert!(!fail_json_out.status.success());
+    let fail_json: Value = serde_json::from_slice(&fail_json_out.stdout).unwrap();
+    assert_eq!(fail_json["status"], "failed");
+    assert_eq!(fail_json["deploymentId"], "dep-new-1");
+    assert_eq!(fail_json["project"]["slug"], "my-app");
+    assert_eq!(fail_json["url"], "https://my-app.weond.app");
+
+    let recorded = captured_modes.lock().unwrap();
+    assert_eq!(recorded.len(), 5);
+    for (idx, mode) in modes.iter().enumerate() {
+        assert_eq!(recorded[idx]["cfMode"], *mode);
+        assert_eq!(recorded[idx]["buildCommand"], "npm ci && npm run build");
+        assert_eq!(recorded[idx]["containerLevel"], "level-core");
+        assert_eq!(
+            recorded[idx]["envVars"]["SECRET_API_KEY"],
+            "env_file_secret_value_777"
+        );
+        if *mode == "background_worker" {
+            assert_eq!(recorded[idx]["port"], 0);
+        }
+    }
+}
+
+#[test]
+fn settings_env_env_groups_domains_and_crons_edge_cases() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    let no_net = TcpListener::bind("127.0.0.1:0").unwrap();
+    let no_net_addr = no_net.local_addr().unwrap();
+    no_net.set_nonblocking(true).unwrap();
+    let no_net_api = format!("http://{no_net_addr}");
+
+    // 1. Offline validation failures across settings, env, env-groups, domains, crons
+    let offline_cases: Vec<Vec<&str>> = vec![
+        vec!["settings", "set", "-p", "app", "--branch", ""],
+        vec!["settings", "set", "-p", "app", "--container-level", ""],
+        vec!["settings", "set", "-p", "app", "--cf-mode", "containers", "--port", "0"],
+        vec!["settings", "set", "-p", "app", "--build-command", "npm run build; rm -rf /"],
+        vec!["env", "set", "1BAD_KEY", "val", "-p", "app"],
+        vec!["env", "set", "BAD-KEY", "val", "-p", "app"],
+        vec!["env-groups", "link", "shared-db", "app", "--project", "app"],
+        vec!["env-groups", "unlink", "shared-db", "app", "--project", "app"],
+        vec!["domains", "add", "https://example.com", "-p", "app"],
+        vec!["domains", "add", "example.com/path", "-p", "app"],
+        vec!["domains", "add", "example.com:8080", "-p", "app"],
+        vec!["domains", "add", "bad host.com", "-p", "app"],
+        vec!["domains", "update", "dom-1", "--environment", ""],
+        vec!["crons", "add", "job", "* * * * *", "no-slash", "-p", "app"],
+        vec!["crons", "add", "job", "* * * * *", "/bad path", "-p", "app"],
+    ];
+    for args in offline_cases {
+        let out = weonc_cmd(&cfg_dir, tmp.path())
+            .env("WEOND_TOKEN", "pat_edge_secret")
+            .arg("--api")
+            .arg(&no_net_api)
+            .args(&args)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success(),
+            "expected failure for {args:?}, got stdout={}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    assert!(no_net.accept().is_err());
+
+    // 2. Online edge cases:
+    //    - settings set -p worker-app --port 0 (allowed when background_worker)
+    //    - settings set -p web-app --port 0 (rejected when containers)
+    //    - settings set -p web-app --cf-mode background_worker (auto-sets port: 0)
+    //    - env set --value-stdin (no warning, no leak) vs positional (warning, no leak)
+    //    - env-groups link/unlink workspace mismatch + missing named group
+    let server = spawn_mock_server(15, |_idx, req| {
+        if req.method == "GET" && req.path == "/api/projects" {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "projects": [
+                            { "id": "p-worker", "slug": "worker-app", "workspaceId": "ws-1", "cfMode": "background_worker" },
+                            { "id": "p-web", "slug": "web-app", "workspaceId": "ws-1", "cfMode": "containers" }
+                        ]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "GET" && req.path.starts_with("/api/env-groups?") {
+            return (
+                200,
+                json!({
+                    "groups": [{ "id": "evg-1", "workspaceId": "ws-1", "name": "shared-db", "variables": [], "linkedProjectIds": [] }],
+                    "canManage": true,
+                    "role": "owner"
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            match body["operationName"].as_str().unwrap_or("") {
+                "UpdateProject" => {
+                    let input = &body["variables"]["input"];
+                    assert_eq!(input["port"], 0);
+                    return (
+                        200,
+                        json!({ "data": { "updateProject": { "id": body["variables"]["id"] } } })
+                            .to_string(),
+                    );
+                }
+                "SetEnvVar" => {
+                    let v = body["variables"]["value"].as_str().unwrap_or("");
+                    assert!(v == "stdin_secret_987" || v == "argv_secret_654");
+                    return (
+                        200,
+                        json!({ "data": { "setEnvVar": { "key": body["variables"]["key"] } } })
+                            .to_string(),
+                    );
+                }
+                "Workspaces" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "workspaces": [
+                                    { "id": "ws-1", "publicId": "w1", "name": "One", "slug": "one", "role": "owner" },
+                                    { "id": "ws-2", "publicId": "w2", "name": "Two", "slug": "two", "role": "owner" }
+                                ]
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                other => panic!("unexpected op {other}"),
+            }
+        }
+        panic!("unexpected request {} {}", req.method, req.path);
+    });
+
+    // settings set --port 0 allowed on background_worker
+    let ok_worker_port = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args(["--api", &server.base_url, "settings", "set", "-p", "worker-app", "--port", "0"])
+        .output()
+        .unwrap();
+    assert!(ok_worker_port.status.success(), "{}", String::from_utf8_lossy(&ok_worker_port.stderr));
+
+    // settings set --port 0 rejected on containers
+    let bad_web_port = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args(["--api", &server.base_url, "settings", "set", "-p", "web-app", "--port", "0"])
+        .output()
+        .unwrap();
+    assert!(!bad_web_port.status.success());
+    assert!(String::from_utf8_lossy(&bad_web_port.stderr).contains("--port 0 is only valid"));
+
+    // settings set --cf-mode background_worker auto-sets port 0
+    let auto_port = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args([
+            "--api",
+            &server.base_url,
+            "--json",
+            "settings",
+            "set",
+            "-p",
+            "web-app",
+            "--cf-mode",
+            "background_worker",
+        ])
+        .output()
+        .unwrap();
+    assert!(auto_port.status.success(), "{}", String::from_utf8_lossy(&auto_port.stderr));
+    let auto_json: Value = serde_json::from_slice(&auto_port.stdout).unwrap();
+    assert_eq!(auto_json["applied"]["port"], 0);
+    assert_eq!(auto_json["applied"]["cfMode"], "background_worker");
+
+    // env set --value-stdin: no argv warning, no secret leak
+    let mut stdin_child = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args([
+            "--api",
+            &server.base_url,
+            "--verbose",
+            "env",
+            "set",
+            "MY_TOKEN",
+            "--value-stdin",
+            "-p",
+            "web-app",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    stdin_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"stdin_secret_987\n")
+        .unwrap();
+    let stdin_out = stdin_child.wait_with_output().unwrap();
+    assert!(stdin_out.status.success());
+    let stdin_stdout = String::from_utf8_lossy(&stdin_out.stdout);
+    let stdin_stderr = String::from_utf8_lossy(&stdin_out.stderr);
+    assert!(!stdin_stderr.contains("--value-stdin"));
+    assert!(!stdin_stdout.contains("stdin_secret_987"));
+    assert!(!stdin_stderr.contains("stdin_secret_987"));
+
+    // env set positional value: emits argv warning, never leaks value
+    let pos_out = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args([
+            "--api",
+            &server.base_url,
+            "--verbose",
+            "env",
+            "set",
+            "MY_TOKEN",
+            "argv_secret_654",
+            "-p",
+            "web-app",
+        ])
+        .output()
+        .unwrap();
+    assert!(pos_out.status.success());
+    let pos_stdout = String::from_utf8_lossy(&pos_out.stdout);
+    let pos_stderr = String::from_utf8_lossy(&pos_out.stderr);
+    assert!(pos_stderr.contains("Warning:") && pos_stderr.contains("--value-stdin"));
+    assert!(!pos_stdout.contains("argv_secret_654"));
+    assert!(!pos_stderr.contains("argv_secret_654"));
+
+    // env-groups link workspace mismatch
+    let ws_mismatch = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_edge_secret")
+        .args([
+            "--api",
+            &server.base_url,
+            "env-groups",
+            "link",
+            "shared-db",
+            "-p",
+            "web-app",
+            "-w",
+            "two",
+        ])
+        .output()
+        .unwrap();
+    assert!(!ws_mismatch.status.success());
+    assert!(String::from_utf8_lossy(&ws_mismatch.stderr).contains("does not match --workspace"));
+
+    // env-groups link & unlink missing named group
+    for sub in ["link", "unlink"] {
+        let missing = weonc_cmd(&cfg_dir, tmp.path())
+            .env("WEOND_TOKEN", "pat_edge_secret")
+            .args([
+                "--api",
+                &server.base_url,
+                "env-groups",
+                sub,
+                "does-not-exist",
+                "-p",
+                "web-app",
+            ])
+            .output()
+            .unwrap();
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("not found in workspace"));
+    }
+}
+
+#[test]
+fn gate_rejects_malicious_callback_urls_strips_headers_escapes_query_and_uses_default_ws() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(cfg_dir.join("weonc")).unwrap();
+    std::fs::write(
+        cfg_dir.join("weonc").join("config.json"),
+        r#"{"defaultWorkspaceId":"ws-gate-default"}"#,
+    )
+    .unwrap();
+
+    // 1. Malicious off-origin pollUrl / respondUrl MUST be rejected BEFORE any request hits evil server.
+    let evil_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let evil_addr = evil_listener.local_addr().unwrap();
+    evil_listener.set_nonblocking(true).unwrap();
+    let evil_url = format!("http://{evil_addr}/steal");
+
+    let evil_url_clone = evil_url.clone();
+    let bad_gate_api = spawn_mock_server(2, move |idx, req| {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.path, "/api/gates");
+        let body: Value = serde_json::from_str(&req.body).unwrap();
+        // Also verifies default workspace from config.json is sent on gate open!
+        assert_eq!(body["workspaceId"], "ws-gate-default");
+        let (poll_u, resp_u) = if idx == 0 {
+            (evil_url_clone.as_str(), "https://gate.weond.app/respond")
+        } else {
+            ("https://gate.weond.app/poll", evil_url_clone.as_str())
+        };
+        (
+            201,
+            json!({
+                "gate": {
+                    "id": "gate_bad_1",
+                    "slug": "bad-gate",
+                    "hostname": "bad-gate.weond.app",
+                    "url": "https://bad-gate.weond.app",
+                    "localPort": 3000,
+                    "status": "active"
+                },
+                "connect": {
+                    "ingressUrl": "https://gate.weond.app",
+                    "token": "gate_secret_never_leak_off_origin",
+                    "pollUrl": poll_u,
+                    "respondUrl": resp_u
+                },
+                "usage": { "month": "2026-12", "used": 1, "limit": 20, "remaining": 19 }
+            })
+            .to_string(),
+        )
+    });
+
+    for _ in 0..2 {
+        let bad_open = weonc_cmd(&cfg_dir, tmp.path())
+            .env("WEOND_TOKEN", "pat_gate_test_123")
+            .args(["--api", &bad_gate_api.base_url, "gate", "3000"])
+            .output()
+            .unwrap();
+        assert!(!bad_open.status.success());
+        let err = String::from_utf8_lossy(&bad_open.stderr);
+        assert!(err.contains("unsafe gate"));
+        assert!(!err.contains("gate_secret_never_leak_off_origin"));
+        assert!(
+            evil_listener.accept().is_err(),
+            "X-Weond-Gate-Token must never be sent off-origin!"
+        );
+    }
+
+    // 2. End-to-end Gate proxy verifying:
+    //    - default workspaceId on `gate list` and `gate usage`
+    //    - stripping of X-Weond-Gate-Token + all hop-by-hop + Connection-nominated headers in BOTH directions
+    //    - percent-encoding of gateId & requestId on respondUrl
+    let local_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let local_port = local_listener.local_addr().unwrap().port();
+    let local_handle = thread::spawn(move || {
+        let (mut stream, _) = local_listener.accept().unwrap();
+        let req = read_http_request(&mut stream);
+        assert_eq!(req.path, "/api/echo");
+        for forbidden in [
+            "x-weond-gate-token",
+            "connection",
+            "keep-alive",
+            "proxy-authenticate",
+            "proxy-authorization",
+            "te",
+            "trailers",
+            "transfer-encoding",
+            "upgrade",
+            "x-custom-hop",
+        ] {
+            assert!(
+                req.header(forbidden).is_none(),
+                "header {forbidden} leaked to local app: {:?}",
+                req.headers
+            );
+        }
+        assert_eq!(req.header("x-forwarded-for"), Some("1.2.3.4"));
+        assert_eq!(req.header("accept"), Some("application/json"));
+
+        let body = r#"{"ok":true}"#;
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nX-Weond-Gate-Token: leak-resp\r\nConnection: x-resp-hop, keep-alive\r\nX-Resp-Hop: drop-resp\r\nKeep-Alive: timeout=5\r\nProxy-Authenticate: Basic\r\nProxy-Authorization: secret\r\nTE: trailers\r\nTrailers: X-Sig\r\nUpgrade: h2c\r\nX-App-Id: keep-me\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(raw.as_bytes()).unwrap();
+        stream.flush().unwrap();
+    });
+
+    let ingress_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let ingress_base = format!("http://{}", ingress_listener.local_addr().unwrap());
+    let respond_checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let respond_checked_ref = Arc::clone(&respond_checked);
+    let ingress_handle = thread::spawn(move || {
+        let mut sent_req = false;
+        for _ in 0..10 {
+            let (mut stream, _) = ingress_listener.accept().unwrap();
+            let req = read_http_request(&mut stream);
+            assert_eq!(
+                req.header("x-weond-gate-token"),
+                Some("gate_tok_bidirectional_secret")
+            );
+            let (status, reason, body, done) = if req.path.starts_with("/v1/gate/respond") {
+                assert!(
+                    req.path.contains("gateId=gate%26x%3D1"),
+                    "expected percent-encoded gateId, got path={}",
+                    req.path
+                );
+                assert!(
+                    req.path.contains("requestId=req%2F1%202%23z"),
+                    "expected percent-encoded requestId, got path={}",
+                    req.path
+                );
+                let resp_json: Value = serde_json::from_str(&req.body).unwrap();
+                assert_eq!(resp_json["status"], 200);
+                let hdrs = resp_json["headers"].as_object().unwrap();
+                for k in hdrs.keys() {
+                    let lk = k.to_ascii_lowercase();
+                    assert!(
+                        !matches!(
+                            lk.as_str(),
+                            "x-weond-gate-token"
+                                | "x-resp-hop"
+                                | "connection"
+                                | "keep-alive"
+                                | "proxy-authenticate"
+                                | "proxy-authorization"
+                                | "te"
+                                | "trailers"
+                                | "transfer-encoding"
+                                | "upgrade"
+                        ),
+                        "hop-by-hop/token header {k} leaked in proxy response: {hdrs:?}"
+                    );
+                }
+                assert_eq!(hdrs["x-app-id"][0], "keep-me");
+                respond_checked_ref.store(true, std::sync::atomic::Ordering::SeqCst);
+                (200, "OK", r#"{"status":"delivered"}"#.to_string(), false)
+            } else if !sent_req {
+                sent_req = true;
+                (
+                    200,
+                    "OK",
+                    json!({
+                        "requestId": "req/1 2#z",
+                        "method": "GET",
+                        "path": "/api/echo",
+                        "headers": {
+                            "X-Weond-Gate-Token": ["gate_tok_bidirectional_secret"],
+                            "Connection": ["keep-alive, x-custom-hop"],
+                            "X-Custom-Hop": ["drop"],
+                            "Keep-Alive": ["timeout=5"],
+                            "Proxy-Authenticate": ["Basic"],
+                            "Proxy-Authorization": ["secret"],
+                            "TE": ["trailers"],
+                            "Trailers": ["X-Sig"],
+                            "Transfer-Encoding": ["chunked"],
+                            "Upgrade": ["websocket"],
+                            "X-Forwarded-For": ["1.2.3.4"],
+                            "Accept": ["application/json"]
+                        }
+                    })
+                    .to_string(),
+                    false,
+                )
+            } else if respond_checked_ref.load(std::sync::atomic::Ordering::SeqCst) {
+                (410, "Gone", r#"{"error":"closed"}"#.to_string(), true)
+            } else {
+                thread::sleep(std::time::Duration::from_millis(25));
+                (204, "No Content", String::new(), false)
+            };
+            let raw = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(raw.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            if done {
+                break;
+            }
+        }
+    });
+
+    let ingress_for_api = ingress_base.clone();
+    let api_server = spawn_mock_server(3, move |idx, req| match idx {
+        0 => {
+            assert_eq!(req.method, "POST");
+            assert_eq!(req.path, "/api/gates");
+            (
+                201,
+                json!({
+                    "gate": {
+                        "id": "gate&x=1",
+                        "slug": "clean-gate",
+                        "hostname": "clean-gate.weond.app",
+                        "url": "https://clean-gate.weond.app",
+                        "localPort": local_port,
+                        "status": "active",
+                        "expiresAt": "2026-12-10T01:00:00Z"
+                    },
+                    "connect": {
+                        "ingressUrl": ingress_for_api,
+                        "token": "gate_tok_bidirectional_secret",
+                        "pollUrl": format!("{ingress_for_api}/v1/gate/poll"),
+                        "respondUrl": format!("{ingress_for_api}/v1/gate/respond")
+                    },
+                    "usage": { "month": "2026-12", "used": 1, "limit": 20, "remaining": 19 }
+                })
+                .to_string(),
+            )
+        }
+        1 | 2 => {
+            assert_eq!(req.method, "GET");
+            assert!(
+                req.path == "/api/gates?workspaceId=ws-gate-default"
+                    || req.path == "/api/gates?workspaceId=ws%2Dgate%2Ddefault",
+                "unexpected gate list/usage path: {}",
+                req.path
+            );
+            (
+                200,
+                json!({
+                    "gates": [],
+                    "usage": { "month": "2026-12", "used": 1, "limit": 20, "remaining": 19 }
+                })
+                .to_string(),
+            )
+        }
+        _ => unreachable!(),
+    });
+
+    let open_out = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_gate_test_123")
+        .args([
+            "--api",
+            &api_server.base_url,
+            "--verbose",
+            "gate",
+            &format!("127.0.0.1:{local_port}"),
+        ])
+        .output()
+        .unwrap();
+    assert!(open_out.status.success(), "{}", String::from_utf8_lossy(&open_out.stderr));
+    let open_stdout = String::from_utf8_lossy(&open_out.stdout);
+    let open_stderr = String::from_utf8_lossy(&open_out.stderr);
+    assert!(!open_stdout.contains("gate_tok_bidirectional_secret"));
+    assert!(!open_stderr.contains("gate_tok_bidirectional_secret"));
+    assert!(!open_stdout.contains("pat_gate_test_123"));
+    assert!(!open_stderr.contains("pat_gate_test_123"));
+
+    local_handle.join().unwrap();
+    ingress_handle.join().unwrap();
+    assert!(respond_checked.load(std::sync::atomic::Ordering::SeqCst));
+
+    let list_ws = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_gate_test_123")
+        .args(["--api", &api_server.base_url, "--json", "gate", "list"])
+        .output()
+        .unwrap();
+    assert!(list_ws.status.success());
+
+    let usage_ws = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEOND_TOKEN", "pat_gate_test_123")
+        .args(["--api", &api_server.base_url, "--json", "gate", "usage"])
+        .output()
+        .unwrap();
+    assert!(usage_ws.status.success());
+}
+
+#[test]
+fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // 1. update --verbose strips query tokens & fragments from browser_download_url
+    let arch = std::env::consts::ARCH;
+    let (os_part, ext) = match std::env::consts::OS {
+        "linux" => ("unknown-linux-gnu", "tar.gz"),
+        "macos" => ("apple-darwin", "tar.gz"),
+        "windows" => ("pc-windows-msvc", "zip"),
+        _ => ("unknown-linux-gnu", "tar.gz"),
+    };
+    let archive_name = format!("weonc-{arch}-{os_part}.{ext}");
+    let update_server = spawn_mock_server(2, move |idx, req| match idx {
+        0 => {
+            let host = req.header("host").unwrap();
+            let signed_url = format!(
+                "http://{host}/{archive_name}?X-Amz-Signature=SECRET_SIG_999&token=SECRET_DL_888#frag"
+            );
+            (
+                200,
+                json!({
+                    "tag_name": "v9.9.9",
+                    "html_url": "https://github.com/weondhq/cli/releases/tag/v9.9.9",
+                    "assets": [{
+                        "name": archive_name,
+                        "browser_download_url": signed_url
+                    }]
+                })
+                .to_string(),
+            )
+        }
+        1 => (200, "archive-bytes".to_string()),
+        _ => unreachable!(),
+    });
+
+    let upd = weonc_cmd(&cfg_dir, tmp.path())
+        .env("WEONC_UPDATE_URL", format!("{}/releases/latest?secret=TOP", update_server.base_url))
+        .env("WEONC_ALLOW_INSECURE_TEST_UPDATE", "1")
+        .args(["--verbose", "update", "--force"])
+        .output()
+        .unwrap();
+    assert!(!upd.status.success());
+    let upd_stderr = String::from_utf8_lossy(&upd.stderr);
+    let upd_stdout = String::from_utf8_lossy(&upd.stdout);
+    assert!(upd_stderr.contains("Downloading http://127.0.0.1:"));
+    assert!(!upd_stderr.contains("SECRET_SIG_999"));
+    assert!(!upd_stderr.contains("SECRET_DL_888"));
+    assert!(!upd_stderr.contains("X-Amz-Signature"));
+    assert!(!upd_stderr.contains("#frag"));
+    assert!(!upd_stderr.contains("secret=TOP"));
+    assert!(!upd_stdout.contains("SECRET_SIG_999"));
+
+    // 2. No-secret-leak assertions across --verbose / --token / WEOND_TOKEN on failing REST endpoints
+    let secret_cli = "pat_cli_never_leak_111222";
+    let secret_env = "pat_env_never_leak_333444";
+    let err_api = spawn_mock_server(4, |_idx, _req| {
+        (
+            500,
+            json!({ "error": { "message": "internal server failure" } }).to_string(),
+        )
+    });
+
+    for (use_flag, args) in [
+        (true, vec!["projects", "list"]),
+        (false, vec!["usage"]),
+        (true, vec!["plugins", "list"]),
+        (false, vec!["env-groups", "list"]),
+    ] {
+        let mut cmd = weonc_cmd(&cfg_dir, tmp.path());
+        cmd.arg("--api").arg(&err_api.base_url).arg("--verbose");
+        let needle = if use_flag {
+            cmd.arg("--token").arg(secret_cli);
+            secret_cli
+        } else {
+            cmd.env("WEOND_TOKEN", secret_env);
+            secret_env
+        };
+        let out = cmd.args(&args).output().unwrap();
+        assert!(!out.status.success());
+        let out_s = String::from_utf8_lossy(&out.stdout);
+        let err_s = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out_s.contains(needle) && !err_s.contains(needle),
+            "token leaked in {args:?}: stdout={out_s:?} stderr={err_s:?}"
+        );
+    }
+
+    // 3. Invalid flags and subcommands exit non-zero cleanly with no Rust panics
+    let invalid_invocations: &[&[&str]] = &[
+        &["unknown-subcommand"],
+        &["logs"],
+        &["logs", "dep-1", "--limit", "0"],
+        &["logs", "dep-1", "--limit", "501"],
+        &["env", "set", "KEY"],
+        &["domains", "add"],
+        &["crons", "add", "n", "* * * * *", "/p", "--retries", "9"],
+        &["gate", "3000", "--ttl", "10"],
+        &["gate"],
+        &["deploy", "--unknown-flag"],
+    ];
+    for inv in invalid_invocations {
+        let out = weonc_cmd(&cfg_dir, tmp.path())
+            .env("RUST_BACKTRACE", "1")
+            .args(*inv)
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "expected non-zero exit for {inv:?}");
+        let err_s = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !err_s.contains("panicked at"),
+            "unexpected panic for {inv:?}: {err_s}"
+        );
+    }
+}
+
+#[test]
+fn legacy_background_cf_mode_works_in_workers_and_settings() {
+    let tmp = tempdir().unwrap();
+    let cfg_dir = tmp.path().join("cfg");
+    std::fs::create_dir_all(&cfg_dir).unwrap();
+
+    // 0..1: workers list -> GET /api/projects (omits cfMode), POST /req WorkspaceCatalog (cfMode: "background")
+    // 2..3: workers status -p legacy-worker -> GET /api/projects, POST /req WorkspaceCatalog (cfMode: "background")
+    // 4..6: settings set -p legacy-worker --port 0 -> GET /api/projects (omits cfMode), POST /req WorkspaceCatalog, POST /req UpdateProject
+    let server = spawn_mock_server(7, |_idx, req| {
+        if req.method == "GET" && req.path == "/api/projects" {
+            return (
+                200,
+                json!({
+                    "data": {
+                        "projects": [{
+                            "id": "p-legacy-bg",
+                            "slug": "legacy-worker",
+                            "name": "Legacy Worker",
+                            "workspaceId": "ws-1"
+                        }]
+                    }
+                })
+                .to_string(),
+            );
+        }
+        if req.method == "POST" && req.path == "/req" {
+            let body: Value = serde_json::from_str(&req.body).unwrap();
+            match body["operationName"].as_str().unwrap_or("") {
+                "WorkspaceCatalog" => {
+                    return (
+                        200,
+                        json!({
+                            "data": {
+                                "catalog": {
+                                    "projects": [{
+                                        "id": "p-legacy-bg",
+                                        "slug": "legacy-worker",
+                                        "cfMode": "background",
+                                        "regionPolicy": "global",
+                                        "privateServiceHost": "legacy-worker.internal",
+                                        "activeDeploymentStatus": "ready"
+                                    }]
+                                }
+                            }
+                        })
+                        .to_string(),
+                    );
+                }
+                "UpdateProject" => {
+                    assert_eq!(body["variables"]["id"], "p-legacy-bg");
+                    assert_eq!(body["variables"]["input"]["port"], 0);
+                    return (
+                        200,
+                        json!({ "data": { "updateProject": { "id": "p-legacy-bg" } } }).to_string(),
+                    );
+                }
+                other => panic!("unexpected GraphQL op: {other}"),
+            }
+        }
+        panic!("unexpected request: {} {}", req.method, req.path);
+    });
+
+    let run = |args: &[&str]| {
+        weonc_cmd(&cfg_dir, tmp.path())
+            .env("WEOND_TOKEN", "pat_legacy_bg_test")
+            .arg("--api")
+            .arg(&server.base_url)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let list_out = run(&["workers", "list"]);
+    assert!(
+        list_out.status.success(),
+        "workers list failed: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    assert!(
+        list_stdout.contains("legacy-worker"),
+        "expected legacy-worker in workers list output, got:\n{list_stdout}"
+    );
+
+    let status_out = run(&["workers", "status", "-p", "legacy-worker"]);
+    assert!(
+        status_out.status.success(),
+        "workers status failed: {}",
+        String::from_utf8_lossy(&status_out.stderr)
+    );
+    let status_stdout = String::from_utf8_lossy(&status_out.stdout);
+    assert!(
+        status_stdout.contains("Background mode:  enabled"),
+        "expected 'Background mode:  enabled' in workers status output, got:\n{status_stdout}"
+    );
+
+    let set_out = run(&["settings", "set", "-p", "legacy-worker", "--port", "0"]);
+    assert!(
+        set_out.status.success(),
+        "settings set --port 0 failed for legacy 'background' mode: {}",
+        String::from_utf8_lossy(&set_out.stderr)
+    );
+    let set_stdout = String::from_utf8_lossy(&set_out.stdout);
+    assert!(set_stdout.contains("port: 0"), "got:\n{set_stdout}");
+}

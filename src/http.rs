@@ -6,7 +6,28 @@ use std::time::Duration;
 use url::Url;
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
+pub const MAX_REST_ERROR_CHARS: usize = 512;
 pub const USER_AGENT: &str = concat!("weonc/", env!("CARGO_PKG_VERSION"));
+
+fn is_loopback_host(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
+}
+
+fn is_weond_domain(host: &str) -> bool {
+    host == "weond.com"
+        || host.ends_with(".weond.com")
+        || host == "weond.app"
+        || host.ends_with(".weond.app")
+}
+
+fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
+    let a_host = a.host_str().map(|h| h.to_ascii_lowercase());
+    let b_host = b.host_str().map(|h| h.to_ascii_lowercase());
+    a.scheme() == b.scheme()
+        && a_host.is_some()
+        && a_host == b_host
+        && a.port_or_known_default() == b.port_or_known_default()
+}
 
 /// Validates the control plane API base URL.
 /// Enforces HTTPS for all remote hosts, allows HTTP only for loopback development,
@@ -31,13 +52,159 @@ pub fn validate_api_base_url(raw: &str) -> Result<String> {
     match parsed.scheme() {
         "https" => Ok(trimmed.to_string()),
         "http" => {
-            if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1" | "[::1]") {
+            if is_loopback_host(&host) {
                 Ok(trimmed.to_string())
             } else {
                 bail!("refusing insecure HTTP API URL {raw:?}: use https:// for remote hosts");
             }
         }
         other => bail!("unsupported API URL scheme {other:?} (use https://)"),
+    }
+}
+
+/// Validates a Weond Gate callback URL (`pollUrl` / `respondUrl`) returned by the control plane.
+/// Enforces HTTPS (or HTTP only for loopback), forbids embedded credentials, and checks that
+/// the origin/host matches `ingress_url`, `api_base`, or a trusted `weond.com`/`weond.app` HTTPS host.
+#[allow(dead_code)]
+pub fn validate_gate_callback_url(
+    raw: &str,
+    ingress_url: &str,
+    api_base: &str,
+) -> anyhow::Result<reqwest::Url> {
+    if raw.chars().any(char::is_control) {
+        bail!("gate callback URL contains control characters");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        bail!("gate callback URL is empty or contains whitespace");
+    }
+    if let Some(after_scheme) = trimmed.split("://").nth(1) {
+        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') {
+            bail!("gate callback URL must not contain embedded credentials");
+        }
+    }
+
+    let parsed = reqwest::Url::parse(trimmed).with_context(|| {
+        format!(
+            "invalid gate callback URL '{}'",
+            redact_url_for_log(trimmed)
+        )
+    })?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("gate callback URL must not contain embedded credentials");
+    }
+    let Some(host) = parsed.host_str().map(|h| h.to_ascii_lowercase()) else {
+        bail!("gate callback URL must include a valid host");
+    };
+
+    let loopback = is_loopback_host(&host);
+    match parsed.scheme() {
+        "https" => {}
+        "http" if loopback => {}
+        "http" => {
+            bail!(
+                "refusing insecure HTTP gate callback URL '{}': use https:// for remote hosts",
+                redact_url_for_log(trimmed)
+            );
+        }
+        other => bail!("unsupported gate callback URL scheme {other:?}"),
+    }
+
+    let ingress_parsed = reqwest::Url::parse(ingress_url.trim()).ok();
+    let api_parsed = reqwest::Url::parse(api_base.trim()).ok();
+
+    let matches_origin = ingress_parsed
+        .as_ref()
+        .is_some_and(|u| same_origin(&parsed, u))
+        || api_parsed.as_ref().is_some_and(|u| same_origin(&parsed, u));
+    if matches_origin {
+        return Ok(parsed);
+    }
+
+    if parsed.scheme() == "https" && !loopback {
+        let matches_remote_host = ingress_parsed
+            .as_ref()
+            .filter(|u| u.scheme() == "https")
+            .and_then(|u| u.host_str())
+            .is_some_and(|h| h.eq_ignore_ascii_case(&host))
+            || api_parsed
+                .as_ref()
+                .filter(|u| u.scheme() == "https")
+                .and_then(|u| u.host_str())
+                .is_some_and(|h| h.eq_ignore_ascii_case(&host));
+
+        if matches_remote_host || is_weond_domain(&host) {
+            return Ok(parsed);
+        }
+    }
+
+    bail!(
+        "refusing untrusted gate callback URL '{}'",
+        redact_url_for_log(trimmed)
+    )
+}
+
+/// Strips query parameters, fragments, and embedded userinfo from a URL before logging,
+/// and sanitizes terminal control sequences.
+#[allow(dead_code)]
+pub fn redact_url_for_log(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(mut parsed) = reqwest::Url::parse(trimmed) {
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        let _ = parsed.set_password(None);
+        let _ = parsed.set_username("");
+        return crate::sanitize::sanitize_terminal_text(parsed.as_str());
+    }
+
+    let without_qf = trimmed.split(['?', '#']).next().unwrap_or("");
+    let cleaned = if let Some((scheme, rest)) = without_qf.split_once("://") {
+        let (auth, tail) = match rest.find('/') {
+            Some(idx) => (&rest[..idx], &rest[idx..]),
+            None => (rest, ""),
+        };
+        let host_part = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+        format!("{scheme}://{host_part}{tail}")
+    } else {
+        without_qf.to_string()
+    };
+    crate::sanitize::sanitize_terminal_text(&cleaned)
+}
+
+/// Safely extracts and sanitizes a structured REST error message from a JSON response body.
+/// Returns `None` for empty, HTML, or non-JSON bodies, and bounds output length.
+pub fn extract_rest_error_message(body: &[u8]) -> Option<String> {
+    if body.is_empty() {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let raw_msg = parsed
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .or_else(|| parsed.get("error").and_then(|e| e.as_str()))
+        .or_else(|| parsed.get("message").and_then(|m| m.as_str()))?;
+
+    let sanitized = crate::sanitize::sanitize_terminal_text(raw_msg);
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.chars().count() > MAX_REST_ERROR_CHARS {
+        let mut bounded: String = trimmed.chars().take(MAX_REST_ERROR_CHARS - 3).collect();
+        bounded.push_str("...");
+        Some(bounded)
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Formats a non-2xx HTTP error without leaking raw HTML or unparsed JSON bodies.
+pub fn format_rest_error(status: reqwest::StatusCode, body: &[u8]) -> String {
+    match extract_rest_error_message(body) {
+        Some(msg) => format!("HTTP {status}: {msg}"),
+        None => format!("HTTP {status} (unexpected response body)"),
     }
 }
 
@@ -66,7 +233,7 @@ pub fn read_bounded_body(resp: Response) -> Result<Vec<u8>> {
 /// Emits a verbose diagnostic line to stderr without touching stdout.
 pub fn verbose_log(verbose: bool, message: &str) {
     if verbose {
-        eprintln!("[verbose] {message}");
+        eprintln!("[verbose] {}", crate::sanitize::sanitize_terminal_text(message));
     }
 }
 
@@ -161,7 +328,7 @@ pub fn graphql_request(
     }
 
     if !status.is_success() {
-        bail!("request failed (HTTP {})", status.as_u16());
+        bail!("{}", format_rest_error(status, &body));
     }
 
     parsed
@@ -249,5 +416,129 @@ mod tests {
         assert_eq!(err2.to_string(), "bad input");
 
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn extract_and_format_rest_errors_safely() {
+        assert_eq!(extract_rest_error_message(b""), None);
+        assert_eq!(extract_rest_error_message(b"<html>502 Bad Gateway</html>"), None);
+        assert_eq!(extract_rest_error_message(br#"{"status":"fail"}"#), None);
+        assert_eq!(
+            extract_rest_error_message(br#"{"error":{"message":"bad\u001b[31m input"}}"#).as_deref(),
+            Some("bad input")
+        );
+        assert_eq!(
+            extract_rest_error_message(br#"{"error":"rate limited"}"#).as_deref(),
+            Some("rate limited")
+        );
+        assert_eq!(
+            extract_rest_error_message(br#"{"message":"not found"}"#).as_deref(),
+            Some("not found")
+        );
+
+        let long_msg = "a".repeat(700);
+        let long_json = format!(r#"{{"message":"{long_msg}"}}"#);
+        let extracted = extract_rest_error_message(long_json.as_bytes()).unwrap();
+        assert_eq!(extracted.chars().count(), MAX_REST_ERROR_CHARS);
+        assert!(extracted.ends_with("..."));
+
+        let formatted_json = format_rest_error(
+            reqwest::StatusCode::FORBIDDEN,
+            br#"{"error":{"message":"access denied"}}"#,
+        );
+        assert_eq!(formatted_json, "HTTP 403 Forbidden: access denied");
+
+        let formatted_html = format_rest_error(
+            reqwest::StatusCode::BAD_GATEWAY,
+            b"<html><body><h1>502</h1>secret-internal</body></html>",
+        );
+        assert_eq!(
+            formatted_html,
+            "HTTP 502 Bad Gateway (unexpected response body)"
+        );
+        assert!(!formatted_html.contains("<html>"));
+        assert!(!formatted_html.contains("secret-internal"));
+    }
+
+    #[test]
+    fn validates_gate_callback_urls() {
+        let ingress = "https://gate.weond.app";
+        let api = "https://api.weond.com";
+
+        assert!(
+            validate_gate_callback_url("https://gate.weond.app/poll?gateId=g1", ingress, api)
+                .is_ok()
+        );
+        assert!(
+            validate_gate_callback_url("https://edge.weond.com/respond", ingress, api).is_ok()
+        );
+        assert!(
+            validate_gate_callback_url("https://weond.app/poll", ingress, api).is_ok()
+        );
+
+        // Local dev loopback HTTP allowed only when matching ingress/api origin
+        assert!(
+            validate_gate_callback_url(
+                "http://127.0.0.1:8787/poll",
+                "http://127.0.0.1:8787",
+                "http://127.0.0.1:3000"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "http://localhost:3000/respond",
+                "http://127.0.0.1:8787",
+                "http://localhost:3000"
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "http://[::1]:8787/poll",
+                "http://[::1]:8787",
+                "http://127.0.0.1:3000"
+            )
+            .is_ok()
+        );
+
+        // Reject off-origin, non-HTTPS remote, embedded credentials, wrong loopback port
+        assert!(validate_gate_callback_url("http://gate.weond.app/poll", ingress, api).is_err());
+        assert!(validate_gate_callback_url("https://evil.example.com/poll", ingress, api).is_err());
+        assert!(validate_gate_callback_url("https://evilweond.com/poll", ingress, api).is_err());
+        assert!(
+            validate_gate_callback_url("https://user:pass@gate.weond.app/poll", ingress, api)
+                .is_err()
+        );
+        assert!(
+            validate_gate_callback_url("https://@gate.weond.app/poll", ingress, api).is_err()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "http://127.0.0.1:9999/poll",
+                "http://127.0.0.1:8787",
+                "http://127.0.0.1:3000"
+            )
+            .is_err()
+        );
+        assert!(validate_gate_callback_url("ftp://gate.weond.app/poll", ingress, api).is_err());
+    }
+
+    #[test]
+    fn redacts_urls_for_logging() {
+        assert_eq!(
+            redact_url_for_log(
+                "https://user:secret@objects.githubusercontent.com/pkg.tar.gz?X-Amz-Credential=abc#frag"
+            ),
+            "https://objects.githubusercontent.com/pkg.tar.gz"
+        );
+        assert_eq!(
+            redact_url_for_log("https://api.weond.com/v1/test?token=tok_123"),
+            "https://api.weond.com/v1/test"
+        );
+        assert_eq!(
+            redact_url_for_log("/api/gates/poll?gateId=1\x1b[31m#sec"),
+            "/api/gates/poll"
+        );
     }
 }

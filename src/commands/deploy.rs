@@ -1,5 +1,5 @@
-use crate::commands::Context;
-use crate::http::{build_client, read_bounded_body, verbose_log};
+use crate::commands::{Context, is_uuid_like, resolve_project, validate_branch_name};
+use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -29,31 +29,18 @@ struct DeployProject {
     preview_url: String,
 }
 
-pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()> {
-    let clean_branch = branch.map(str::trim).filter(|s| !s.is_empty());
-    if let Some(b) = clean_branch
-        && (b.len() > 250 || b.contains("..") || b.chars().any(|c| c.is_control() || c == ' '))
-    {
-        bail!("invalid branch name");
-    }
-
-    let auth = ctx.resolve_auth()?;
-    // The deploy route looks up by slug. When the directory is linked, resolve the saved
-    // project id first so a reused slug cannot retarget the command, then call with the
-    // current slug from that record.
-    let resolved_slug = match slug.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => s.to_string(),
-        None => crate::commands::resolve_project(ctx, auth.access_token.as_str(), None)?.slug,
-    };
-    let trimmed_slug = resolved_slug.as_str();
-    let encoded_slug = utf8_percent_encode(trimmed_slug, NON_ALPHANUMERIC).to_string();
+fn send_deploy_request(
+    ctx: &Context,
+    access_token: &str,
+    slug: &str,
+    clean_branch: Option<&str>,
+) -> Result<(StatusCode, Vec<u8>)> {
+    let encoded_slug = utf8_percent_encode(slug, NON_ALPHANUMERIC).to_string();
     let endpoint = format!("{}/api/projects/{encoded_slug}/deploy", ctx.api_base);
     verbose_log(ctx.verbose, &format!("POST {endpoint}"));
 
     let client = build_client(Duration::from_secs(30))?;
-    let mut req = client
-        .post(&endpoint)
-        .bearer_auth(auth.access_token.as_str());
+    let mut req = client.post(&endpoint).bearer_auth(access_token);
     if let Some(b) = clean_branch {
         req = req.json(&json!({ "branch": b }));
     }
@@ -65,16 +52,56 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
         &format!("POST {endpoint} -> HTTP {}", status.as_u16()),
     );
     let body = read_bounded_body(resp)?;
+    Ok((status, body))
+}
+
+pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()> {
+    let clean_branch = match branch {
+        Some(raw) => Some(validate_branch_name(raw)?),
+        None => None,
+    };
+
+    let auth = ctx.resolve_auth()?;
+    let token = auth.access_token.as_str();
+    let mut resolved_slug = match slug {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                bail!("project slug or ID cannot be empty");
+            }
+            if is_uuid_like(trimmed) {
+                resolve_project(ctx, token, Some(trimmed))?.slug
+            } else {
+                trimmed.to_string()
+            }
+        }
+        None => resolve_project(ctx, token, None)?.slug,
+    };
+
+    let (mut status, mut body) =
+        send_deploy_request(ctx, token, &resolved_slug, clean_branch.as_deref())?;
+
+    if status == StatusCode::NOT_FOUND
+        && let Some(explicit) = slug.map(str::trim).filter(|s| !s.is_empty())
+        && !is_uuid_like(explicit)
+    {
+        let resolved = resolve_project(ctx, token, Some(explicit))?;
+        if resolved.slug != resolved_slug {
+            resolved_slug = resolved.slug;
+            let (retry_status, retry_body) =
+                send_deploy_request(ctx, token, &resolved_slug, clean_branch.as_deref())?;
+            status = retry_status;
+            body = retry_body;
+        }
+    }
+
+    let trimmed_slug = resolved_slug.as_str();
 
     if status == StatusCode::UNAUTHORIZED {
         bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
-        bail!(
-            "deployment failed (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
-        );
+        bail!("deployment failed ({})", format_rest_error(status, &body));
     }
 
     let result: DeployEnvelope =
@@ -83,7 +110,7 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     if ctx.json {
         return ctx.print_json(&json!({
             "project": trimmed_slug,
-            "branch": clean_branch,
+            "branch": clean_branch.as_deref(),
             "deploymentId": result.data.deployment_id,
             "previewUrl": result.data.project.preview_url,
         }));
@@ -94,7 +121,7 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
 
     println!("Deployment triggered.");
     println!("  Project:       {}", sanitize_terminal_text(trimmed_slug));
-    if let Some(b) = clean_branch {
+    if let Some(ref b) = clean_branch {
         println!("  Branch:        {}", sanitize_terminal_text(b));
     }
     println!("  Deployment ID: {dep_id}");
@@ -103,4 +130,81 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     }
     println!("\nFollow progress with: weonc logs {dep_id} --follow");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_leading_dash_branch_before_network() {
+        let ctx = Context {
+            api_base: "https://api.weond.com".into(),
+            json: false,
+            verbose: false,
+            token_override: Some(zeroize::Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        let err = run(&ctx, Some("my-app"), Some("-u")).unwrap_err();
+        assert!(err.to_string().contains("cannot start with '-'"));
+    }
+
+    #[test]
+    fn resolves_project_uuid_before_posting_deploy() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req_str = String::from_utf8_lossy(&buf[..n]);
+                let body = if idx == 0 {
+                    assert!(req_str.starts_with("GET /api/projects "));
+                    json!({
+                        "data": {
+                            "projects": [{
+                                "id": "550e8400-e29b-41d4-a716-446655440000",
+                                "slug": "resolved-app",
+                                "workspaceId": "ws-1"
+                            }]
+                        }
+                    })
+                    .to_string()
+                } else {
+                    assert!(req_str.contains("/api/projects/resolved"));
+                    json!({
+                        "data": {
+                            "deploymentId": "dep-uuid-1",
+                            "project": { "previewUrl": "https://resolved-app.weond.app" }
+                        }
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let ctx = Context {
+            api_base: format!("http://{addr}"),
+            json: true,
+            verbose: false,
+            token_override: Some(zeroize::Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        run(
+            &ctx,
+            Some("550e8400-e29b-41d4-a716-446655440000"),
+            Some("main"),
+        )
+        .unwrap();
+        handle.join().unwrap();
+    }
 }

@@ -1,5 +1,5 @@
 use crate::commands::Context;
-use crate::http::{build_client, verbose_log};
+use crate::http::{build_client, redact_url_for_log, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::{StatusCode, blocking::Client};
@@ -43,7 +43,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
     validate_update_url(&release_url)?;
     let client = build_client(Duration::from_secs(30))?;
 
-    verbose_log(ctx.verbose, &format!("GET {release_url}"));
+    verbose_log(ctx.verbose, &format!("GET {}", redact_url_for_log(&release_url)));
     let release_bytes = fetch_trusted_bytes(&client, &release_url, MAX_RELEASE_JSON_BYTES, true)?;
     let release: ReleaseInfo = serde_json::from_slice(&release_bytes)
         .context("failed to decode latest release metadata")?;
@@ -126,7 +126,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
 
     verbose_log(
         ctx.verbose,
-        &format!("Downloading {}", archive_asset.browser_download_url),
+        &format_download_verbose_line(&archive_asset.browser_download_url),
     );
     let archive_bytes = fetch_trusted_bytes(
         &client,
@@ -312,9 +312,12 @@ fn fetch_trusted_bytes(
         if is_github_api {
             req = req.header("Accept", "application/vnd.github+json");
         }
-        let resp = req
-            .send()
-            .with_context(|| format!("failed to request {}", current_url.as_str()))?;
+        let resp = req.send().with_context(|| {
+            format!(
+                "failed to request {}",
+                redact_url_for_log(current_url.as_str())
+            )
+        })?;
         let status = resp.status();
         if status.is_redirection() {
             let loc = resp
@@ -332,7 +335,7 @@ fn fetch_trusted_bytes(
             bail!(
                 "update request failed (HTTP {}) for {}",
                 status.as_u16(),
-                sanitize_terminal_text(current_url.as_str())
+                redact_url_for_log(current_url.as_str())
             );
         }
         let mut buf = Vec::new();
@@ -365,28 +368,21 @@ fn create_staging_dir(parent: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
+fn format_download_verbose_line(raw_url: &str) -> String {
+    format!("Downloading {}", redact_url_for_log(raw_url))
+}
+
 #[cfg(not(windows))]
-fn inspect_tar_archive(archive_path: &Path) -> Result<()> {
+fn validate_tar_entry_list(names: &str) -> Result<()> {
     use std::path::Component;
 
-    let list_out = Command::new("tar")
-        .arg("-tzf")
-        .arg(archive_path)
-        .output()
-        .context("failed to inspect tar.gz archive entries")?;
-    if !list_out.status.success() {
-        bail!(
-            "failed to list tar.gz archive entries (exit {})",
-            list_out.status
-        );
-    }
-    let names = String::from_utf8_lossy(&list_out.stdout);
     for raw_entry in names.lines() {
         let entry = raw_entry.trim_end_matches('\r');
         if entry.is_empty() {
             continue;
         }
-        if entry.starts_with('/')
+        if entry.contains('\0')
+            || entry.starts_with('/')
             || entry.starts_with('\\')
             || entry.contains('\\')
             || Path::new(entry).components().any(|c| {
@@ -402,6 +398,24 @@ fn inspect_tar_archive(archive_path: &Path) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn inspect_tar_archive(archive_path: &Path) -> Result<()> {
+    let list_out = Command::new("tar")
+        .arg("-tzf")
+        .arg(archive_path)
+        .output()
+        .context("failed to inspect tar.gz archive entries")?;
+    if !list_out.status.success() {
+        bail!(
+            "failed to list tar.gz archive entries (exit {})",
+            list_out.status
+        );
+    }
+    let names = String::from_utf8_lossy(&list_out.stdout);
+    validate_tar_entry_list(&names)?;
 
     let verbose_out = Command::new("tar")
         .arg("-tvzf")
@@ -524,7 +538,10 @@ pub fn parse_expected_checksum(checksums_txt: &str, archive_name: &str) -> Optio
         let mut parts = line.split_whitespace();
         let Some(hash) = parts.next() else { continue };
         let Some(file) = parts.next() else { continue };
-        let clean_file = file.trim_start_matches('*');
+        let mut clean_file = file.trim_start_matches('*');
+        while let Some(stripped) = clean_file.strip_prefix("./") {
+            clean_file = stripped;
+        }
         if clean_file == archive_name
             && hash.len() == 64
             && hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -778,5 +795,48 @@ mod tests {
         );
         assert!(validate_update_url("https://evil.example.com/weonc.tar.gz").is_err());
         assert!(validate_update_url("http://github.com/weondhq/cli").is_err());
+    }
+
+    #[test]
+    fn normalizes_dot_slash_and_binary_prefixes_in_checksums() {
+        let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let name = "weonc-x86_64-unknown-linux-gnu.tar.gz";
+
+        assert_eq!(
+            parse_expected_checksum(&format!("{hash}  ./{name}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_expected_checksum(&format!("{hash}  *./{name}\n"), name).as_deref(),
+            Some(hash)
+        );
+        assert_eq!(
+            parse_expected_checksum(&format!("{hash}  *{name}\n"), name).as_deref(),
+            Some(hash)
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn rejects_nul_bytes_and_traversal_in_tar_entries() {
+        assert!(validate_tar_entry_list("weonc\n").is_ok());
+        assert!(validate_tar_entry_list("./weonc\n").is_ok());
+        assert!(validate_tar_entry_list("weonc\0evil\n").is_err());
+        assert!(validate_tar_entry_list("../weonc\n").is_err());
+        assert!(validate_tar_entry_list("/usr/bin/weonc\n").is_err());
+    }
+
+    #[test]
+    fn redacts_signed_query_and_control_chars_from_download_verbose_log() {
+        let line = format_download_verbose_line(
+            "https://objects.githubusercontent.com/pkg.tar.gz?X-Amz-Signature=secret_sig&token=abc\x1b[31m#frag",
+        );
+        assert_eq!(
+            line,
+            "Downloading https://objects.githubusercontent.com/pkg.tar.gz"
+        );
+        assert!(!line.contains("secret_sig"));
+        assert!(!line.contains("token="));
+        assert!(!line.contains('\x1b'));
     }
 }

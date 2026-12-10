@@ -70,11 +70,61 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Result<()> {
-    let clean_host = hostname.trim().to_ascii_lowercase();
+pub(crate) fn validate_domain_hostname(raw: &str) -> Result<String> {
+    if raw.chars().any(char::is_control) {
+        bail!("hostname must not contain control characters");
+    }
+    let clean_host = raw.trim().to_ascii_lowercase();
     if clean_host.is_empty() {
         bail!("hostname cannot be empty");
     }
+    if clean_host.chars().any(char::is_whitespace) {
+        bail!("hostname must not contain whitespace");
+    }
+    if clean_host.contains("://") {
+        bail!("hostname must not include a URL scheme (e.g. use 'example.com')");
+    }
+    if clean_host.contains('/') || clean_host.contains('?') || clean_host.contains('#') {
+        bail!("hostname must not include a path or query");
+    }
+    if clean_host.contains(':') {
+        bail!("hostname must not include a port");
+    }
+    if clean_host.contains('@') {
+        bail!("hostname must not include userinfo");
+    }
+    if clean_host.len() > 253 {
+        bail!("hostname exceeds maximum length of 253 characters");
+    }
+
+    let labels: Vec<&str> = clean_host.split('.').collect();
+    if labels.len() < 2 {
+        bail!(
+            "invalid hostname '{}': expected a valid domain name (e.g. example.com)",
+            sanitize_terminal_text(&clean_host)
+        );
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        {
+            bail!(
+                "invalid hostname '{}': contains invalid domain label or characters",
+                sanitize_terminal_text(&clean_host)
+            );
+        }
+    }
+
+    Ok(clean_host)
+}
+
+pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Result<()> {
+    let clean_host = validate_domain_hostname(hostname)?;
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
 
@@ -204,7 +254,8 @@ pub fn run_update(
     vars.insert("id".to_string(), json!(clean_id));
 
     let mut has_patch = false;
-    if let Some(env) = environment.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(raw_env) = environment {
+        let env = raw_env.trim();
         if env != "production" && env != "preview" {
             bail!("--environment must be 'production' or 'preview'");
         }
@@ -283,4 +334,59 @@ pub fn run_rm(ctx: &Context, domain_id: &str) -> Result<()> {
 
     println!("Deleted domain '{}'.", sanitize_terminal_text(clean_id));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_domain_hostnames_and_rejects_urls_ports_paths_and_whitespace() {
+        assert_eq!(
+            validate_domain_hostname(" App.Example.COM ").unwrap(),
+            "app.example.com"
+        );
+        assert_eq!(
+            validate_domain_hostname("my-app.sub.example.co.uk").unwrap(),
+            "my-app.sub.example.co.uk"
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "https://example.com",
+            "http://example.com",
+            "example.com/path",
+            "example.com:8080",
+            "app example.com",
+            "example.com\n",
+            "example.com\0",
+            "localhost",
+            "-bad.example.com",
+            "bad-.example.com",
+            "bad..example.com",
+            ".example.com",
+            "example.com.",
+            "bad_host.example.com",
+            "user@example.com",
+        ] {
+            assert!(
+                validate_domain_hostname(bad).is_err(),
+                "expected rejection for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn domains_update_rejects_empty_environment() {
+        let ctx = Context {
+            api_base: "https://api.weond.com".into(),
+            json: false,
+            verbose: false,
+            token_override: Some(zeroize::Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        let err = run_update(&ctx, "dom-1", Some(""), None, None, None).unwrap_err();
+        assert!(err.to_string().contains("'production' or 'preview'"));
+    }
 }

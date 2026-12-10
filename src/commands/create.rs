@@ -3,7 +3,9 @@ use crate::commands::Context;
 use crate::commands::link::{git_remote_matches_repo, save_dot_weond_project_in_dir};
 use crate::commands::logs::stream_build_logs_until_done;
 use crate::commands::workspaces::resolve_workspace;
-use crate::http::{build_client, graphql_request, read_bounded_body, verbose_log};
+use crate::http::{
+    build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log,
+};
 use crate::sanitize::sanitize_terminal_text;
 use crate::tui::{GitHubRepoChoice, select_github_repo};
 use anyhow::{Context as _, Result, bail};
@@ -12,7 +14,11 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::time::Duration;
+use zeroize::{Zeroize, Zeroizing};
+
+const MAX_ENV_FILE_BYTES: usize = 1024 * 1024; // 1 MiB
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -300,23 +306,48 @@ fn resolve_available_slug(
         .unwrap_or_else(|| base.to_string()))
 }
 
-fn validate_env_key(key: &str) -> Result<()> {
-    if key.is_empty()
-        || !key
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+fn read_bounded_env_file(path: &std::path::Path) -> Result<Zeroizing<String>> {
+    let sym_meta = std::fs::symlink_metadata(path)
+        .with_context(|| format!("failed to inspect --env-file '{}'", path.display()))?;
+    if sym_meta.file_type().is_symlink() {
+        bail!("refusing symlinked --env-file '{}'", path.display());
+    }
+    if !sym_meta.file_type().is_file() {
+        bail!("refusing non-regular --env-file '{}'", path.display());
+    }
+    if sym_meta.len() > MAX_ENV_FILE_BYTES as u64 {
         bail!(
-            "invalid environment variable key '{}'",
-            sanitize_terminal_text(key)
+            "--env-file '{}' exceeds maximum allowed size ({MAX_ENV_FILE_BYTES} bytes)",
+            path.display()
         );
     }
-    Ok(())
+
+    let file = std::fs::File::open(path)
+        .with_context(|| format!("failed to open --env-file '{}'", path.display()))?;
+    let meta = file
+        .metadata()
+        .with_context(|| format!("failed to inspect --env-file '{}'", path.display()))?;
+    if !meta.file_type().is_file() {
+        bail!("refusing non-regular --env-file '{}'", path.display());
+    }
+
+    let mut buf = Zeroizing::new(Vec::new());
+    file.take((MAX_ENV_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .with_context(|| format!("failed to read --env-file '{}'", path.display()))?;
+    if buf.len() > MAX_ENV_FILE_BYTES {
+        bail!(
+            "--env-file '{}' exceeds maximum allowed size ({MAX_ENV_FILE_BYTES} bytes)",
+            path.display()
+        );
+    }
+
+    let text = std::str::from_utf8(&buf)
+        .with_context(|| format!("--env-file '{}' is not valid UTF-8", path.display()))?;
+    Ok(Zeroizing::new(text.to_string()))
 }
 
-fn parse_env_pairs(pairs: &[String]) -> Result<BTreeMap<String, String>> {
+fn parse_env_pairs(pairs: &[String]) -> Result<BTreeMap<String, Zeroizing<String>>> {
     let mut map = BTreeMap::new();
     for raw in pairs {
         let Some((k, v)) = raw.split_once('=') else {
@@ -325,16 +356,14 @@ fn parse_env_pairs(pairs: &[String]) -> Result<BTreeMap<String, String>> {
                 sanitize_terminal_text(raw)
             );
         };
-        let key = k.trim();
-        validate_env_key(key)?;
-        map.insert(key.to_string(), v.to_string());
+        let key = super::validate_env_key(k)?;
+        map.insert(key, Zeroizing::new(v.to_string()));
     }
     Ok(map)
 }
 
-fn parse_env_file(path: &std::path::Path) -> Result<BTreeMap<String, String>> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read --env-file '{}'", path.display()))?;
+fn parse_env_file(path: &std::path::Path) -> Result<BTreeMap<String, Zeroizing<String>>> {
+    let raw = read_bounded_env_file(path)?;
     let mut map = BTreeMap::new();
     for (idx, line) in raw.lines().enumerate() {
         let trimmed = line.trim();
@@ -349,8 +378,7 @@ fn parse_env_file(path: &std::path::Path) -> Result<BTreeMap<String, String>> {
                 path.display()
             );
         };
-        let key = k.trim();
-        validate_env_key(key)?;
+        let key = super::validate_env_key(k)?;
         let val = v.trim();
         let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
             || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
@@ -359,12 +387,70 @@ fn parse_env_file(path: &std::path::Path) -> Result<BTreeMap<String, String>> {
         } else {
             val
         };
-        map.insert(key.to_string(), unquoted.to_string());
+        map.insert(key, Zeroizing::new(unquoted.to_string()));
     }
     Ok(map)
 }
 
 pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
+    if let Some(ref raw_branch) = args.branch {
+        super::validate_branch_name(raw_branch)?;
+    }
+    if let Some(ref cmd) = args.install_command {
+        super::validate_build_command(cmd, "--install-command")?;
+    }
+    if let Some(ref cmd) = args.build_command {
+        super::validate_build_command(cmd, "--build-command")?;
+    }
+    if let Some(ref cmd) = args.start_command {
+        super::validate_build_command(cmd, "--start-command")?;
+    }
+    if let Some(ref cmd) = args.release_command {
+        super::validate_build_command(cmd, "--release-command")?;
+    }
+    let validated_container_level = match args.container_level.as_deref() {
+        Some(raw) => Some(super::validate_container_level(raw)?),
+        None => None,
+    };
+    if args.port == Some(0)
+        && let Some(mode) = args.mode
+        && mode != crate::cli::EdgeModeArg::BackgroundWorker
+    {
+        bail!("--port 0 is only valid with --mode background_worker");
+    }
+
+    let root_dir = args
+        .root_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".");
+    if root_dir.starts_with('/')
+        || root_dir.contains('\\')
+        || root_dir.split('/').any(|seg| seg == "..")
+        || root_dir.chars().any(char::is_control)
+    {
+        bail!("--root-dir must be a relative path inside the repository");
+    }
+    if let Some(raw_out) = args
+        .output_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && (raw_out.starts_with('/')
+            || raw_out.contains('\\')
+            || raw_out.split('/').any(|seg| seg == "..")
+            || raw_out.chars().any(char::is_control))
+    {
+        bail!("--output-dir must be a relative path inside the repository");
+    }
+
+    let mut env_vars = match args.env_file.as_deref() {
+        Some(path) => parse_env_file(path)?,
+        None => BTreeMap::new(),
+    };
+    env_vars.extend(parse_env_pairs(&args.env)?);
+
     let auth = ctx.resolve_auth()?;
     let token = auth.access_token.as_str();
 
@@ -405,20 +491,6 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         .filter(|s| !s.is_empty())
         .or(default_branch_hint.as_deref());
 
-    let root_dir = args
-        .root_dir
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(".");
-    if root_dir.starts_with('/')
-        || root_dir.contains('\\')
-        || root_dir.split('/').any(|seg| seg == "..")
-        || root_dir.chars().any(char::is_control)
-    {
-        bail!("--root-dir must be a relative path inside the repository");
-    }
-
     let inspection = inspect_repository(
         ctx,
         token,
@@ -427,7 +499,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         Some(root_dir),
     )?;
 
-    let branch = args
+    let raw_branch = args
         .branch
         .as_deref()
         .map(str::trim)
@@ -441,8 +513,8 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
             (!b.is_empty()).then_some(b)
         })
         .or(default_branch_hint.as_deref())
-        .unwrap_or("main")
-        .to_string();
+        .unwrap_or("main");
+    let branch = super::validate_branch_name(raw_branch)?;
 
     let framework = args
         .framework
@@ -463,38 +535,36 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
             map_inspection_to_cf_mode(&inspection.mode, &inspection.recommended_target).to_string()
         });
 
-    let install_command = args
-        .install_command
-        .as_deref()
-        .or(inspection.install_command.as_deref())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let install_command = super::validate_build_command(
+        args.install_command
+            .as_deref()
+            .or(inspection.install_command.as_deref())
+            .unwrap_or(""),
+        "--install-command",
+    )?;
 
-    let build_command = args
-        .build_command
-        .as_deref()
-        .or(inspection.build_command.as_deref())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let build_command = super::validate_build_command(
+        args.build_command
+            .as_deref()
+            .or(inspection.build_command.as_deref())
+            .unwrap_or(""),
+        "--build-command",
+    )?;
 
-    let start_command = args
+    let start_raw = args
         .start_command
         .as_deref()
         .or(inspection.start_command.as_deref())
         .unwrap_or("")
         .trim()
         .trim_matches('—')
-        .trim()
-        .to_string();
+        .trim();
+    let start_command = super::validate_build_command(start_raw, "--start-command")?;
 
-    let release_command = args
-        .release_command
-        .as_deref()
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let release_command = super::validate_build_command(
+        args.release_command.as_deref().unwrap_or(""),
+        "--release-command",
+    )?;
 
     let output_dir = args
         .output_dir
@@ -512,18 +582,16 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         bail!("--output-dir must be a relative path inside the repository");
     }
 
+    if args.port == Some(0) && cf_mode != "background_worker" {
+        bail!("--port 0 is only valid with --mode background_worker");
+    }
     let port: Option<u16> = if cf_mode == "background_worker" {
         Some(args.port.unwrap_or(0))
     } else {
-        args.port.or(inspection.port)
+        args.port.or(inspection.port.filter(|p| *p > 0))
     };
 
     let base_path = inspection.base_path.trim().to_string();
-    let mut env_vars = match args.env_file.as_deref() {
-        Some(path) => parse_env_file(path)?,
-        None => BTreeMap::new(),
-    };
-    env_vars.extend(parse_env_pairs(&args.env)?);
 
     // 4. Display crisp summary of auto-detected configuration
     if !ctx.json {
@@ -550,6 +618,9 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         );
         println!("  Mode:        {detected_mode_note}");
         println!("  Branch:      {}", sanitize_terminal_text(&branch));
+        if root_dir != "." || args.root_dir.is_some() {
+            println!("  Root dir:    {}", sanitize_terminal_text(root_dir));
+        }
         println!(
             "  Build:       {}",
             if build_command.is_empty() {
@@ -558,6 +629,9 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
                 sanitize_terminal_text(&build_command)
             }
         );
+        if !release_command.is_empty() {
+            println!("  Release:     {}", sanitize_terminal_text(&release_command));
+        }
         if cf_mode == "containers" || cf_mode == "background_worker" {
             let start_label = if start_command.is_empty() {
                 "(container entrypoint)".to_string()
@@ -601,31 +675,40 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
     deploy_payload.insert("releaseCommand".into(), json!(release_command));
     deploy_payload.insert("outputDir".into(), json!(output_dir));
     deploy_payload.insert("basePath".into(), json!(base_path));
-    deploy_payload.insert("envVars".into(), json!(env_vars));
+    let mut env_obj = serde_json::Map::new();
+    for (k, v) in &env_vars {
+        env_obj.insert(k.clone(), json!(v.as_str()));
+    }
+    deploy_payload.insert("envVars".into(), serde_json::Value::Object(env_obj));
     if let Some(p) = port {
         deploy_payload.insert("port".into(), json!(p));
     }
     if let Some(reg) = args.region {
         deploy_payload.insert("regionPolicy".into(), json!(reg.as_str()));
     }
-    if let Some(ref lvl) = args
-        .container_level
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(ref lvl) = validated_container_level {
         deploy_payload.insert("containerLevel".into(), json!(lvl));
     }
 
     let deploy_url = format!("{}/api/projects/deploy", ctx.api_base);
     verbose_log(ctx.verbose, &format!("POST {deploy_url}"));
     let client = build_client(Duration::from_secs(45))?;
-    let resp = client
+    let send_res = client
         .post(&deploy_url)
         .bearer_auth(token)
         .json(&deploy_payload)
-        .send()
-        .context("failed to provision and deploy project")?;
+        .send();
+
+    if let Some(serde_json::Value::Object(mut env_map)) = deploy_payload.remove("envVars") {
+        for (_, val) in env_map.iter_mut() {
+            if let serde_json::Value::String(s) = val {
+                s.zeroize();
+            }
+        }
+    }
+    drop(env_vars);
+
+    let resp = send_res.context("failed to provision and deploy project")?;
 
     let status = resp.status();
     verbose_log(
@@ -648,22 +731,9 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
-        if let Ok(parsed_err) = serde_json::from_slice::<serde_json::Value>(&body)
-            && let Some(msg) = parsed_err
-                .get("error")
-                .and_then(|e| e.get("message"))
-                .and_then(|m| m.as_str())
-        {
-            bail!(
-                "project creation failed (HTTP {}): {}",
-                status.as_u16(),
-                sanitize_terminal_text(msg)
-            );
-        }
         bail!(
-            "project creation failed (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "project creation failed ({})",
+            format_rest_error(status, &body)
         );
     }
 
@@ -757,15 +827,12 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
 
     // 8. Stream live build logs unless --no-wait is passed
     let mut final_status = "queued".to_string();
+    let mut deploy_failed = false;
     if !args.no_wait && !deployment_id.is_empty() {
         final_status = stream_build_logs_until_done(ctx, token, &deployment_id)?;
         let st_lower = final_status.trim().to_ascii_lowercase();
         if st_lower != "ready" {
-            bail!(
-                "initial deployment '{}' finished with status '{}'",
-                sanitize_terminal_text(&deployment_id),
-                sanitize_terminal_text(&final_status)
-            );
+            deploy_failed = true;
         }
     }
 
@@ -790,7 +857,23 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         if let Some(err) = link_error {
             payload["linkError"] = json!(err);
         }
-        return ctx.print_json(&payload);
+        ctx.print_json(&payload)?;
+        if deploy_failed {
+            bail!(
+                "initial deployment '{}' finished with status '{}'",
+                sanitize_terminal_text(&deployment_id),
+                sanitize_terminal_text(&final_status)
+            );
+        }
+        return Ok(());
+    }
+
+    if deploy_failed {
+        bail!(
+            "initial deployment '{}' finished with status '{}'",
+            sanitize_terminal_text(&deployment_id),
+            sanitize_terminal_text(&final_status)
+        );
     }
 
     if args.no_wait {
@@ -858,5 +941,231 @@ mod tests {
             map_inspection_to_cf_mode("background_worker", ""),
             "background_worker"
         );
+    }
+
+    fn base_create_args() -> CreateArgs {
+        CreateArgs {
+            repo: Some("weondhq/my-app".into()),
+            name: None,
+            branch: None,
+            workspace: None,
+            root_dir: None,
+            framework: None,
+            mode: None,
+            install_command: None,
+            build_command: None,
+            start_command: None,
+            release_command: None,
+            output_dir: None,
+            port: None,
+            region: None,
+            container_level: None,
+            env: Vec::new(),
+            env_file: None,
+            link: false,
+            no_wait: false,
+        }
+    }
+
+    fn offline_ctx() -> Context {
+        Context {
+            api_base: "https://api.weond.com".into(),
+            json: false,
+            verbose: false,
+            token_override: Some(Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        }
+    }
+
+    #[test]
+    fn env_file_rejects_non_regular_and_oversized_files() {
+        let tmp = tempfile::tempdir().unwrap();
+
+        let dir_path = tmp.path().join("envdir");
+        std::fs::create_dir_all(&dir_path).unwrap();
+        let dir_err = parse_env_file(&dir_path).unwrap_err();
+        assert!(dir_err.to_string().contains("non-regular --env-file"));
+
+        let big_path = tmp.path().join("big.env");
+        let oversized = vec![b'A'; MAX_ENV_FILE_BYTES + 1];
+        std::fs::write(&big_path, &oversized).unwrap();
+        let big_err = parse_env_file(&big_path).unwrap_err();
+        assert!(big_err.to_string().contains("exceeds maximum allowed size"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_env = tmp.path().join("real.env");
+            std::fs::write(&real_env, "API_KEY=secret\n").unwrap();
+            let sym_env = tmp.path().join("sym.env");
+            symlink(&real_env, &sym_env).unwrap();
+            let sym_err = parse_env_file(&sym_env).unwrap_err();
+            assert!(sym_err.to_string().contains("symlinked --env-file"));
+        }
+
+        let valid_env = tmp.path().join("valid.env");
+        std::fs::write(&valid_env, "export API_KEY=\"val123\"\n# comment\nPORT=8080\n").unwrap();
+        let parsed = parse_env_file(&valid_env).unwrap();
+        assert_eq!(parsed.get("API_KEY").map(|s| s.as_str()), Some("val123"));
+        assert_eq!(parsed.get("PORT").map(|s| s.as_str()), Some("8080"));
+    }
+
+    #[test]
+    fn rejects_invalid_create_flags_before_network() {
+        let ctx = offline_ctx();
+
+        let mut args = base_create_args();
+        args.mode = Some(crate::cli::EdgeModeArg::Containers);
+        args.port = Some(0);
+        assert!(
+            run(&ctx, &args)
+                .unwrap_err()
+                .to_string()
+                .contains("--port 0")
+        );
+
+        let mut args = base_create_args();
+        args.branch = Some("-u".into());
+        assert!(
+            run(&ctx, &args)
+                .unwrap_err()
+                .to_string()
+                .contains("cannot start with '-'")
+        );
+
+        let mut args = base_create_args();
+        args.branch = Some("main..dev".into());
+        assert!(run(&ctx, &args).unwrap_err().to_string().contains(".."));
+
+        for bad_cmd in ["echo hi; id", "echo $(id)", "echo hi | cat"] {
+            for field in ["install", "build", "start", "release"] {
+                let mut args = base_create_args();
+                match field {
+                    "install" => args.install_command = Some(bad_cmd.into()),
+                    "build" => args.build_command = Some(bad_cmd.into()),
+                    "start" => args.start_command = Some(bad_cmd.into()),
+                    _ => args.release_command = Some(bad_cmd.into()),
+                }
+                assert!(
+                    run(&ctx, &args)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("disallowed shell metacharacters"),
+                    "expected metacharacter error for {field}={bad_cmd:?}"
+                );
+            }
+        }
+
+        let mut args = base_create_args();
+        args.container_level = Some("level-mega".into());
+        assert!(
+            run(&ctx, &args)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid container level")
+        );
+
+        let mut args = base_create_args();
+        args.env = vec!["1INVALID=val".into()];
+        assert!(
+            run(&ctx, &args)
+                .unwrap_err()
+                .to_string()
+                .contains("invalid environment variable key")
+        );
+    }
+
+    #[test]
+    fn json_mode_returns_error_after_failed_initial_deployment() {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let handle = std::thread::spawn(move || {
+            for idx in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 8192];
+                let _ = stream.read(&mut buf);
+                let body = match idx {
+                    // 0: Workspaces
+                    0 => json!({
+                        "data": {
+                            "workspaces": [{
+                                "id": "ws-1",
+                                "publicId": "ws_1",
+                                "name": "Acme",
+                                "slug": "acme",
+                                "role": "owner"
+                            }]
+                        }
+                    })
+                    .to_string(),
+                    // 1: InspectRepo
+                    1 => json!({
+                        "data": {
+                            "inspectRepo": {
+                                "repoFullName": "weondhq/my-app",
+                                "defaultBranch": "main",
+                                "resolvedBranch": "main",
+                                "framework": "Node.js",
+                                "runtime": "node22",
+                                "recommendedTarget": "edge-containers",
+                                "mode": "containers",
+                                "port": 8080
+                            }
+                        }
+                    })
+                    .to_string(),
+                    // 2: slug-check
+                    2 => json!({ "slug": "my-app", "status": "available" }).to_string(),
+                    // 3: POST /api/projects/deploy
+                    3 => json!({
+                        "project": {
+                            "id": "proj-1",
+                            "workspaceId": "ws-1",
+                            "name": "my-app",
+                            "slug": "my-app",
+                            "primaryHost": "my-app.weond.app",
+                            "activeDeploymentId": "dep-fail-1"
+                        },
+                        "previewUrl": "https://my-app.weond.app",
+                        "deploymentId": "dep-fail-1"
+                    })
+                    .to_string(),
+                    // 4: GET /api/deployments/dep-fail-1/logs
+                    _ => json!({
+                        "data": {
+                            "status": "failed",
+                            "logs": [{
+                                "id": "log-1",
+                                "stream": "stderr",
+                                "message": "build crashed",
+                                "createdAt": "2026-12-09T00:00:00Z"
+                            }]
+                        }
+                    })
+                    .to_string(),
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let ctx = Context {
+            api_base: format!("http://{addr}"),
+            json: true,
+            verbose: false,
+            token_override: Some(Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        let args = base_create_args();
+        let err = run(&ctx, &args).unwrap_err();
+        assert!(err.to_string().contains("finished with status 'failed'"));
+        handle.join().unwrap();
     }
 }

@@ -1,6 +1,6 @@
 use crate::commands::Context;
 use crate::config::{StoredToken, TokenSource, save_token};
-use crate::http::{build_client, read_bounded_body, verbose_log};
+use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
 use crate::sanitize::{is_safe_browser_url, mask_access_token, sanitize_terminal_text};
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -144,9 +144,8 @@ fn connect_with_token(ctx: &Context, raw_token: &str) -> Result<()> {
     }
     if status != StatusCode::OK {
         bail!(
-            "token validation failed (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "token validation failed ({})",
+            format_rest_error(status, &body)
         );
     }
 
@@ -193,9 +192,8 @@ fn request_device_code(ctx: &Context) -> Result<DeviceCodeResponse> {
     let body = read_bounded_body(resp)?;
     if status != StatusCode::OK {
         bail!(
-            "device code request failed (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "device code request failed ({})",
+            format_rest_error(status, &body)
         );
     }
 
@@ -318,7 +316,10 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
         }
 
         if status != StatusCode::OK {
-            bail!("API error while polling token (HTTP {})", status.as_u16());
+            bail!(
+                "API error while polling token ({})",
+                format_rest_error(status, &body)
+            );
         }
 
         let token: StoredToken =

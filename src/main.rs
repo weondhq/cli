@@ -23,18 +23,24 @@ fn main() {
     }
 }
 
-fn run() -> Result<()> {
-    let matches = Cli::command().get_matches();
-    let token_source_hint = match matches.value_source("token") {
+fn resolve_token_source_hint(matches: &clap::ArgMatches, warn_cli_flag: bool) -> Option<TokenSource> {
+    match matches.value_source("token") {
         Some(ValueSource::CommandLine) => {
-            eprintln!(
-                "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'weonc connect --token-stdin'."
-            );
+            if warn_cli_flag {
+                eprintln!(
+                    "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'weonc connect --token-stdin'."
+                );
+            }
             Some(TokenSource::CliFlag)
         }
         Some(ValueSource::EnvVariable) => Some(TokenSource::EnvVar),
         _ => None,
-    };
+    }
+}
+
+fn run() -> Result<()> {
+    let matches = Cli::command().get_matches();
+    let token_source_hint = resolve_token_source_hint(&matches, true);
     let args = Cli::from_arg_matches(&matches)?;
     let api_base = http::validate_api_base_url(&args.api)?;
     let ctx = commands::Context {
@@ -282,5 +288,31 @@ fn run() -> Result<()> {
         },
         Command::Update { check, force } => commands::update::run(&ctx, check, force),
         Command::Disconnect => commands::disconnect::run(&ctx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_token_source_hint_from_cli_and_default() {
+        let cli_matches = Cli::command()
+            .try_get_matches_from(["weonc", "--token", "pat_123", "whoami"])
+            .unwrap();
+        assert_eq!(
+            resolve_token_source_hint(&cli_matches, false),
+            Some(TokenSource::CliFlag)
+        );
+        let parsed = Cli::from_arg_matches(&cli_matches).unwrap();
+        assert_eq!(parsed.token.as_deref().map(String::as_str), Some("pat_123"));
+
+        let no_tok_matches = Cli::command()
+            .no_binary_name(false)
+            .try_get_matches_from(["weonc", "whoami"])
+            .unwrap();
+        if no_tok_matches.value_source("token").is_none() {
+            assert_eq!(resolve_token_source_hint(&no_tok_matches, false), None);
+        }
     }
 }

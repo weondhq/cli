@@ -1,6 +1,6 @@
 use crate::commands::workspaces::resolve_workspace;
 use crate::commands::{Context, resolve_project};
-use crate::http::{build_client, read_bounded_body, verbose_log};
+use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -112,9 +112,8 @@ pub fn run_list(
     }
     if status != StatusCode::OK {
         bail!(
-            "failed to load plugins catalog (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "failed to load plugins catalog ({})",
+            format_rest_error(status, &body)
         );
     }
 

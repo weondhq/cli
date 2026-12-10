@@ -1,5 +1,5 @@
-use crate::commands::{Context, fetch_all_projects};
-use crate::http::{build_client, graphql_request, read_bounded_body, verbose_log};
+use crate::commands::{Context, resolve_project};
+use crate::http::{build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::StatusCode;
@@ -59,9 +59,8 @@ pub fn run_list(ctx: &Context) -> Result<()> {
     }
     if status != StatusCode::OK {
         bail!(
-            "failed to list projects (HTTP {}): {}",
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            "failed to list projects ({})",
+            format_rest_error(status, &body)
         );
     }
 
@@ -150,16 +149,7 @@ pub fn run_delete(ctx: &Context, target: &str, yes: bool) -> Result<()> {
 
     let auth = ctx.resolve_auth()?;
     let token = auth.access_token.as_str();
-    let projects = fetch_all_projects(ctx, token)?;
-    let Some(proj) = projects
-        .into_iter()
-        .find(|p| p.slug.eq_ignore_ascii_case(trimmed) || p.id == trimmed)
-    else {
-        bail!(
-            "project '{}' not found in your workspaces",
-            sanitize_terminal_text(trimmed)
-        );
-    };
+    let proj = resolve_project(ctx, token, Some(trimmed))?;
 
     if !yes {
         if ctx.json {

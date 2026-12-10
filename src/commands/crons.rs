@@ -67,6 +67,20 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn validate_cron_path(raw: &str) -> Result<String> {
+    if raw.chars().any(char::is_control) {
+        bail!("path must not contain control characters");
+    }
+    let clean_path = raw.trim();
+    if !clean_path.starts_with('/') || clean_path.starts_with("//") {
+        bail!("path must start with '/' (e.g. '/api/cron')");
+    }
+    if clean_path.chars().any(char::is_whitespace) {
+        bail!("path must not contain whitespace");
+    }
+    Ok(clean_path.to_string())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn run_add(
     ctx: &Context,
@@ -80,16 +94,13 @@ pub fn run_add(
 ) -> Result<()> {
     let clean_name = name.trim();
     let clean_schedule = schedule.trim();
-    let clean_path = path.trim();
     if clean_name.is_empty() {
         bail!("cron job name cannot be empty");
     }
     if clean_schedule.split_whitespace().count() != 5 {
         bail!("schedule must be a valid 5-field UTC cron expression (e.g. '*/15 * * * *')");
     }
-    if !clean_path.starts_with('/') || clean_path.starts_with("//") {
-        bail!("path must start with '/' (e.g. '/api/cron')");
-    }
+    let clean_path = validate_cron_path(path)?;
 
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
@@ -139,7 +150,7 @@ pub fn run_add(
     println!(
         "  Target:   {} {}",
         method.as_str(),
-        sanitize_terminal_text(clean_path)
+        sanitize_terminal_text(&clean_path)
     );
     if !next_run.is_empty() {
         println!("  Next run: {}", sanitize_terminal_text(next_run));
@@ -302,5 +313,20 @@ mod tests {
         assert!(cron_run_failed(
             &json!({"lastStatus": null, "lastError": null})
         ));
+    }
+
+    #[test]
+    fn validates_cron_paths() {
+        assert_eq!(
+            validate_cron_path(" /api/cron?x=1 ").unwrap(),
+            "/api/cron?x=1"
+        );
+        assert!(validate_cron_path("").is_err());
+        assert!(validate_cron_path("api/cron").is_err());
+        assert!(validate_cron_path("//evil.com/cron").is_err());
+        assert!(validate_cron_path("/api/cron job").is_err());
+        assert!(validate_cron_path("/api/cron\tjob").is_err());
+        assert!(validate_cron_path("/api/cron\n").is_err());
+        assert!(validate_cron_path("/api/cron\0").is_err());
     }
 }

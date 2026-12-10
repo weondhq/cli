@@ -478,6 +478,7 @@ pub enum EnvGroupsCommand {
         /// Environment group ID or name
         group: String,
         /// Optional positional project slug or ID
+        #[arg(conflicts_with = "project")]
         project_pos: Option<String>,
         /// Project slug or ID (defaults to linked project)
         #[arg(short, long)]
@@ -491,6 +492,7 @@ pub enum EnvGroupsCommand {
         /// Environment group ID or name
         group: String,
         /// Optional positional project slug or ID
+        #[arg(conflicts_with = "project")]
         project_pos: Option<String>,
         /// Project slug or ID (defaults to linked project)
         #[arg(short, long)]
@@ -924,5 +926,62 @@ mod tests {
         assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "500"]).is_ok());
         assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "0"]).is_err());
         assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "501"]).is_err());
+    }
+
+    #[test]
+    fn env_groups_link_and_unlink_reject_conflicting_project_args() {
+        let link_conflict = Cli::try_parse_from([
+            "weonc",
+            "env-groups",
+            "link",
+            "shared",
+            "proj-pos",
+            "--project",
+            "proj-flag",
+        ])
+        .unwrap_err();
+        assert_eq!(link_conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
+
+        let unlink_conflict = Cli::try_parse_from([
+            "weonc",
+            "env-groups",
+            "unlink",
+            "shared",
+            "proj-pos",
+            "-p",
+            "proj-flag",
+        ])
+        .unwrap_err();
+        assert_eq!(
+            unlink_conflict.kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+
+        let link_pos =
+            Cli::try_parse_from(["weonc", "env-groups", "link", "shared", "proj-pos"]).unwrap();
+        assert!(matches!(
+            link_pos.command,
+            Command::EnvGroups {
+                command: EnvGroupsCommand::Link {
+                    project_pos: Some(_),
+                    project: None,
+                    ..
+                }
+            }
+        ));
+
+        let unlink_flag =
+            Cli::try_parse_from(["weonc", "env-groups", "unlink", "shared", "-p", "proj-flag"])
+                .unwrap();
+        assert!(matches!(
+            unlink_flag.command,
+            Command::EnvGroups {
+                command: EnvGroupsCommand::Unlink {
+                    project_pos: None,
+                    project: Some(_),
+                    ..
+                }
+            }
+        ));
     }
 }

@@ -1,6 +1,8 @@
 use crate::commands::Context;
 use crate::commands::workspaces::resolve_workspace;
-use crate::http::{build_client, graphql_request, read_bounded_body, verbose_log};
+use crate::http::{
+    build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log,
+};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -35,10 +37,9 @@ fn fetch_optional_billing_json(
     }
     if status != StatusCode::OK {
         bail!(
-            "failed to fetch {} (HTTP {}): {}",
+            "failed to fetch {} ({})",
             path_with_query,
-            status.as_u16(),
-            sanitize_terminal_text(&String::from_utf8_lossy(&body))
+            format_rest_error(status, &body)
         );
     }
     serde_json::from_slice(&body).context("failed to decode billing JSON response")

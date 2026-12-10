@@ -1,7 +1,32 @@
 use url::Url;
 
-/// Strips ANSI escape sequences and C0/C1 control characters from remote text
-/// before printing it to the terminal.
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn consume_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for c in chars.by_ref() {
+        if ('@'..='~').contains(&c) {
+            break;
+        }
+    }
+}
+
+fn consume_string_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    let mut prev_esc = false;
+    for c in chars.by_ref() {
+        if c == '\x07' || c == '\u{009c}' || (prev_esc && c == '\\') {
+            break;
+        }
+        prev_esc = c == '\x1b';
+    }
+}
+
+/// Strips ANSI escape sequences, C0/C1 control characters, and Unicode bidi overrides
+/// from remote text before printing it to the terminal.
 pub fn sanitize_terminal_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -12,22 +37,17 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
                 // CSI sequence: ESC [ ... final byte 0x40..=0x7e
                 Some('[') => {
                     chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
+                    consume_csi_sequence(&mut chars);
                 }
-                // OSC sequence: ESC ] ... BEL or ST (ESC \)
-                Some(']') => {
+                // OSC (]), DCS (P), SOS (X), PM (^), APC (_): terminated by BEL or ST
+                Some(']' | 'P' | 'X' | '^' | '_') => {
                     chars.next();
-                    let mut prev_esc = false;
-                    for c in chars.by_ref() {
-                        if c == '\x07' || (prev_esc && c == '\\') {
-                            break;
-                        }
-                        prev_esc = c == '\x1b';
-                    }
+                    consume_string_sequence(&mut chars);
+                }
+                // ISO-2022 character set designation: ESC ( <final> etc.
+                Some('(' | ')' | '*' | '+' | '-' | '.' | '/') => {
+                    chars.next();
+                    chars.next();
                 }
                 // Two-byte escape sequence
                 Some(_) => {
@@ -38,12 +58,25 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
             continue;
         }
 
+        // 8-bit C1 CSI / string control introducers
+        if ch == '\u{009b}' {
+            consume_csi_sequence(&mut chars);
+            continue;
+        }
+        if matches!(
+            ch,
+            '\u{0090}' | '\u{0098}' | '\u{009d}' | '\u{009e}' | '\u{009f}'
+        ) {
+            consume_string_sequence(&mut chars);
+            continue;
+        }
+
         if ch == '\t' {
             out.push(' ');
             continue;
         }
         let code = ch as u32;
-        if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {
+        if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) || is_bidi_control(ch) {
             continue;
         }
         out.push(ch);
@@ -54,7 +87,8 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
 
 /// Masks an access token for safe terminal display.
 pub fn mask_access_token(token: &str) -> String {
-    let chars: Vec<char> = token.chars().collect();
+    let clean = sanitize_terminal_text(token);
+    let chars: Vec<char> = clean.chars().collect();
     if chars.len() <= 16 {
         return "****".to_string();
     }
@@ -67,16 +101,28 @@ pub fn mask_access_token(token: &str) -> String {
 /// Only allows HTTPS URLs (or loopback HTTP for local development) without shell metacharacters,
 /// embedded credentials, or untrusted hosts outside Weond / the configured API host.
 pub fn is_safe_browser_url(raw: &str, api_base: &str) -> bool {
-    if raw.chars().any(char::is_control) {
+    if raw
+        .chars()
+        .any(|c| c.is_control() || is_bidi_control(c))
+    {
         return false;
     }
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed
-            .chars()
-            .any(|c| c.is_control() || " \t\r\n\"'<>\\`;&|".contains(c))
+        || trimmed.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || is_bidi_control(c)
+                || " \t\r\n\"'<>\\`;&|".contains(c)
+        })
     {
         return false;
+    }
+    if let Some(after_scheme) = trimmed.split("://").nth(1) {
+        let authority = after_scheme.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') {
+            return false;
+        }
     }
 
     let Ok(parsed) = Url::parse(trimmed) else {
@@ -159,5 +205,48 @@ mod tests {
             "https://weond.com/cli/connect;whoami",
             api
         ));
+        assert!(!is_safe_browser_url(
+            "https://weond.com/cli/connect\u{00a0}evil",
+            api
+        ));
+        assert!(!is_safe_browser_url(
+            "https://weond.com/cli/connect\u{202e}evil",
+            api
+        ));
+        assert!(!is_safe_browser_url("https://@weond.com/cli/connect", api));
+        assert!(!is_safe_browser_url("https://evilweond.com/cli/connect", api));
+        assert!(!is_safe_browser_url("", api));
+    }
+
+    #[test]
+    fn strips_c1_bidi_dcs_and_incomplete_sequences() {
+        // C1 CSI & C1 OSC
+        assert_eq!(
+            sanitize_terminal_text("\u{009b}31mhello\u{009d}0;title\u{009c} world"),
+            "hello world"
+        );
+        // DCS / APC terminated by ST
+        assert_eq!(
+            sanitize_terminal_text("a\x1bPignored\x1b\\b\x1b_apc\x07c"),
+            "abc"
+        );
+        // Bidi overrides & isolates
+        assert_eq!(
+            sanitize_terminal_text("safe\u{202e}evil\u{202c}\u{2066}iso\u{2069}\u{200f}text"),
+            "safeevilisotext"
+        );
+        // Incomplete CSI / OSC / trailing ESC
+        assert_eq!(sanitize_terminal_text("hi\x1b[31;2"), "hi");
+        assert_eq!(sanitize_terminal_text("hi\x1b]0;unclosed"), "hi");
+        assert_eq!(sanitize_terminal_text("hi\x1b"), "hi");
+    }
+
+    #[test]
+    fn masks_tokens_with_control_chars_safely() {
+        assert_eq!(
+            mask_access_token("\x1b[31m12345678abcdefgh98765432"),
+            "12345678...98765432"
+        );
+        assert_eq!(mask_access_token("short\x1b[31msecret"), "****");
     }
 }
