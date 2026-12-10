@@ -416,12 +416,8 @@ mod tests {
             "550e8400-e29b-41d4-a716-446655440000"
         );
         assert_eq!(
-            resolve_group_id_for_mutation(
-                &groups,
-                "11111111-1111-1111-1111-111111111111",
-                "ws-1"
-            )
-            .unwrap(),
+            resolve_group_id_for_mutation(&groups, "11111111-1111-1111-1111-111111111111", "ws-1")
+                .unwrap(),
             "11111111-1111-1111-1111-111111111111"
         );
         assert!(

@@ -43,7 +43,10 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
     validate_update_url(&release_url)?;
     let client = build_client(Duration::from_secs(30))?;
 
-    verbose_log(ctx.verbose, &format!("GET {}", redact_url_for_log(&release_url)));
+    verbose_log(
+        ctx.verbose,
+        &format!("GET {}", redact_url_for_log(&release_url)),
+    );
     let release_bytes = fetch_trusted_bytes(&client, &release_url, MAX_RELEASE_JSON_BYTES, true)?;
     let release: ReleaseInfo = serde_json::from_slice(&release_bytes)
         .context("failed to decode latest release metadata")?;

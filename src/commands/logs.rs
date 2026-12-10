@@ -168,7 +168,9 @@ fn parse_ascii_digits(s: &str) -> Option<u32> {
 pub(crate) fn validate_since_timestamp(raw: &str) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        bail!("invalid --since timestamp: cannot be empty (expected RFC3339, e.g. 2026-12-09T12:00:00Z)");
+        bail!(
+            "invalid --since timestamp: cannot be empty (expected RFC3339, e.g. 2026-12-09T12:00:00Z)"
+        );
     }
     if trimmed.len() < 20 || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
         bail!(
@@ -179,7 +181,10 @@ pub(crate) fn validate_since_timestamp(raw: &str) -> Result<String> {
 
     let bytes = trimmed.as_bytes();
     let sep = bytes.get(10).copied();
-    if !matches!(sep, Some(b'T' | b't')) || bytes.get(4) != Some(&b'-') || bytes.get(7) != Some(&b'-') {
+    if !matches!(sep, Some(b'T' | b't'))
+        || bytes.get(4) != Some(&b'-')
+        || bytes.get(7) != Some(&b'-')
+    {
         bail!(
             "invalid --since timestamp '{}': expected RFC3339 format (e.g. 2026-12-09T12:00:00Z)",
             sanitize_terminal_text(trimmed)
@@ -231,10 +236,7 @@ pub(crate) fn validate_since_timestamp(raw: &str) -> Result<String> {
     let mut rest = &time_and_tz[8..];
     let mut frac_part = "";
     if let Some(after_dot) = rest.strip_prefix('.') {
-        let frac_len = after_dot
-            .bytes()
-            .take_while(|b| b.is_ascii_digit())
-            .count();
+        let frac_len = after_dot.bytes().take_while(|b| b.is_ascii_digit()).count();
         if frac_len == 0 || frac_len > 9 {
             bail!(
                 "invalid --since timestamp '{}': invalid fractional seconds",

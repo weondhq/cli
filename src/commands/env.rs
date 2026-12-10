@@ -288,13 +288,8 @@ mod tests {
     #[test]
     fn positional_value_warns_and_stdin_strips_single_trailing_newline() {
         let mut warn_buf = Vec::new();
-        let val = resolve_env_value(
-            Some("my-secret"),
-            false,
-            std::io::empty(),
-            &mut warn_buf,
-        )
-        .unwrap();
+        let val =
+            resolve_env_value(Some("my-secret"), false, std::io::empty(), &mut warn_buf).unwrap();
         assert_eq!(val.as_str(), "my-secret");
         let warning = String::from_utf8(warn_buf).unwrap();
         assert!(warning.contains("--value-stdin"));

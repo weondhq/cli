@@ -630,7 +630,10 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
             }
         );
         if !release_command.is_empty() {
-            println!("  Release:     {}", sanitize_terminal_text(&release_command));
+            println!(
+                "  Release:     {}",
+                sanitize_terminal_text(&release_command)
+            );
         }
         if cf_mode == "containers" || cf_mode == "background_worker" {
             let start_label = if start_command.is_empty() {
@@ -1004,7 +1007,11 @@ mod tests {
         }
 
         let valid_env = tmp.path().join("valid.env");
-        std::fs::write(&valid_env, "export API_KEY=\"val123\"\n# comment\nPORT=8080\n").unwrap();
+        std::fs::write(
+            &valid_env,
+            "export API_KEY=\"val123\"\n# comment\nPORT=8080\n",
+        )
+        .unwrap();
         let parsed = parse_env_file(&valid_env).unwrap();
         assert_eq!(parsed.get("API_KEY").map(|s| s.as_str()), Some("val123"));
         assert_eq!(parsed.get("PORT").map(|s| s.as_str()), Some("8080"));

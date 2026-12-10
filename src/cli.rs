@@ -888,7 +888,17 @@ mod tests {
         assert!(Cli::try_parse_from(["weonc", "gate", "127.0.0.1:8080"]).is_ok());
         assert!(Cli::try_parse_from(["weonc", "gate", "[::1]:5173"]).is_ok());
         assert!(
-            Cli::try_parse_from(["weonc", "gate", "open", "8080", "--host", "localhost", "--ttl", "3600"]).is_ok()
+            Cli::try_parse_from([
+                "weonc",
+                "gate",
+                "open",
+                "8080",
+                "--host",
+                "localhost",
+                "--ttl",
+                "3600"
+            ])
+            .is_ok()
         );
         assert!(Cli::try_parse_from(["weonc", "gate", "list"]).is_ok());
         assert!(Cli::try_parse_from(["weonc", "gate", "usage"]).is_ok());
@@ -940,7 +950,10 @@ mod tests {
             "proj-flag",
         ])
         .unwrap_err();
-        assert_eq!(link_conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
+        assert_eq!(
+            link_conflict.kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
 
         let unlink_conflict = Cli::try_parse_from([
             "weonc",

@@ -150,7 +150,10 @@ fn cli_version_outputs_1_4_1() {
         .output()
         .unwrap();
     assert!(out.status.success());
-    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "weonc 1.4.1");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        format!("weonc {}", env!("CARGO_PKG_VERSION"))
+    );
 }
 
 #[test]
@@ -1640,7 +1643,10 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
         0 => {
             assert_eq!(req.method, "POST");
             assert_eq!(req.path, "/api/gates");
-            assert_eq!(req.header("authorization"), Some("Bearer weond_pat_test_123"));
+            assert_eq!(
+                req.header("authorization"),
+                Some("Bearer weond_pat_test_123")
+            );
             (
                 201,
                 json!({
@@ -1889,7 +1895,11 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
                 json!({ "error": { "message": "Deployment not found." } }).to_string(),
             );
         }
-        if req.method == "GET" && req.path.starts_with("/api/deployments/dep%2Dactive%2D1/logs") {
+        if req.method == "GET"
+            && req
+                .path
+                .starts_with("/api/deployments/dep%2Dactive%2D1/logs")
+        {
             return (
                 200,
                 json!({
@@ -1901,7 +1911,10 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
                 .to_string(),
             );
         }
-        if req.method == "GET" && req.path.starts_with("/api/deployments/dep%2Dqueued%2Dlatest/logs")
+        if req.method == "GET"
+            && req
+                .path
+                .starts_with("/api/deployments/dep%2Dqueued%2Dlatest/logs")
         {
             return (
                 200,
@@ -1914,7 +1927,10 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
                 .to_string(),
             );
         }
-        if req.method == "GET" && req.path.starts_with("/req/deployments/dep%2Drt%2Dint/logs/runtime")
+        if req.method == "GET"
+            && req
+                .path
+                .starts_with("/req/deployments/dep%2Drt%2Dint/logs/runtime")
         {
             return (
                 200,
@@ -1926,7 +1942,10 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
                 .to_string(),
             );
         }
-        if req.method == "GET" && req.path.starts_with("/req/deployments/active%2Dapp/logs/runtime")
+        if req.method == "GET"
+            && req
+                .path
+                .starts_with("/req/deployments/active%2Dapp/logs/runtime")
         {
             let mut map = counts_ref.lock().unwrap();
             let c = map.entry("active-rt-err".to_string()).or_insert(0);
@@ -1942,7 +1961,9 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
             );
         }
         if req.method == "GET"
-            && req.path.starts_with("/req/deployments/dep%2Dactive%2D1/logs/runtime")
+            && req
+                .path
+                .starts_with("/req/deployments/dep%2Dactive%2D1/logs/runtime")
         {
             return (
                 200,
@@ -1955,7 +1976,9 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
             );
         }
         if req.method == "GET"
-            && req.path.starts_with("/api/deployments/dep%2Dterm%2Dempty/logs")
+            && req
+                .path
+                .starts_with("/api/deployments/dep%2Dterm%2Dempty/logs")
         {
             return (
                 200,
@@ -1966,7 +1989,9 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
             );
         }
         if req.method == "GET"
-            && req.path.starts_with("/api/deployments/dep%2Dempty%2Did%2Ddedup/logs")
+            && req
+                .path
+                .starts_with("/api/deployments/dep%2Dempty%2Did%2Ddedup/logs")
         {
             let mut map = counts_ref.lock().unwrap();
             let poll_idx = map.entry("dedup".to_string()).or_insert(0);
@@ -2158,7 +2183,11 @@ fn workers_catalog_fallback_status_enable_and_disable() {
     };
 
     let list = run(&["--json", "workers", "list"]);
-    assert!(list.status.success(), "{}", String::from_utf8_lossy(&list.stderr));
+    assert!(
+        list.status.success(),
+        "{}",
+        String::from_utf8_lossy(&list.stderr)
+    );
     let list_json: Value = serde_json::from_slice(&list.stdout).unwrap();
     let workers = list_json["workers"].as_array().unwrap();
     assert_eq!(workers.len(), 1);
@@ -2186,7 +2215,9 @@ fn workers_catalog_fallback_status_enable_and_disable() {
     assert_eq!(en_json["cfMode"], "background_worker");
     assert_eq!(en_json["port"], 0);
 
-    let dis = run(&["--json", "workers", "disable", "-p", "bot-1", "--port", "3000"]);
+    let dis = run(&[
+        "--json", "workers", "disable", "-p", "bot-1", "--port", "3000",
+    ]);
     assert!(dis.status.success());
     let dis_json: Value = serde_json::from_slice(&dis.stdout).unwrap();
     assert_eq!(dis_json["cfMode"], "containers");
@@ -2247,7 +2278,11 @@ fn projects_delete_respects_default_workspace_id_when_slugs_collide() {
         ])
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let deleted: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(deleted["projectId"], "proj-ws2");
     assert_eq!(deleted["deleted"], true);
@@ -2295,7 +2330,8 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
     assert!(no_net.accept().is_err());
 
     // 2. deploy by UUID resolves slug and posts; HTML 502 error body is never leaked
-    let server = spawn_mock_server(3, |idx, req| match idx {
+    let server = spawn_mock_server(3, |idx, req| {
+        match idx {
         0 => {
             assert_eq!(req.method, "GET");
             assert_eq!(req.path, "/api/projects");
@@ -2332,6 +2368,7 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
             "<html><body><h1>502 Bad Gateway</h1><div>internal-upstream-stacktrace</div></body></html>".to_string(),
         ),
         _ => unreachable!(),
+    }
     });
 
     let ok_uuid = weonc_cmd(&cfg_dir, tmp.path())
@@ -2345,7 +2382,11 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
         ])
         .output()
         .unwrap();
-    assert!(ok_uuid.status.success(), "{}", String::from_utf8_lossy(&ok_uuid.stderr));
+    assert!(
+        ok_uuid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_uuid.stderr)
+    );
     let ok_json: Value = serde_json::from_slice(&ok_uuid.stdout).unwrap();
     assert_eq!(ok_json["deploymentId"], "dep-uuid-99");
     assert_eq!(ok_json["project"], "uuid-app");
@@ -2384,16 +2425,80 @@ fn create_env_file_validations_modes_and_json_failure_output() {
     std::fs::write(&big_env, vec![b'X'; (1024 * 1024) + 10]).unwrap();
 
     let offline_bad_cases: Vec<Vec<String>> = vec![
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--env-file".into(), bad_dir_env.to_string_lossy().into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--env-file".into(), big_env.to_string_lossy().into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--mode".into(), "containers".into(), "--port".into(), "0".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--mode".into(), "pages".into(), "--port".into(), "0".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--branch".into(), "-bad".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--build-command".into(), "npm run build; rm -rf /".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--install-command".into(), "npm i | cat".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--start-command".into(), "node a.js $(id)".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--release-command".into(), "sh -c `id`".into()],
-        vec!["create".into(), "--repo".into(), "weondhq/app".into(), "--container-level".into(), "level-invalid".into()],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--env-file".into(),
+            bad_dir_env.to_string_lossy().into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--env-file".into(),
+            big_env.to_string_lossy().into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--mode".into(),
+            "containers".into(),
+            "--port".into(),
+            "0".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--mode".into(),
+            "pages".into(),
+            "--port".into(),
+            "0".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--branch".into(),
+            "-bad".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--build-command".into(),
+            "npm run build; rm -rf /".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--install-command".into(),
+            "npm i | cat".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--start-command".into(),
+            "node a.js $(id)".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--release-command".into(),
+            "sh -c `id`".into(),
+        ],
+        vec![
+            "create".into(),
+            "--repo".into(),
+            "weondhq/app".into(),
+            "--container-level".into(),
+            "level-invalid".into(),
+        ],
     ];
 
     for case in offline_bad_cases {
@@ -2417,7 +2522,11 @@ fn create_env_file_validations_modes_and_json_failure_output() {
 
     // 2. Valid bounded --env-file + && build command + --container-level core + all 4 modes + failed initial deploy JSON
     let valid_env_file = work_dir.join("prod.env");
-    std::fs::write(&valid_env_file, "SECRET_API_KEY=\"env_file_secret_value_777\"\n").unwrap();
+    std::fs::write(
+        &valid_env_file,
+        "SECRET_API_KEY=\"env_file_secret_value_777\"\n",
+    )
+    .unwrap();
 
     let modes = ["pages", "workers", "containers", "background_worker"];
     let captured_modes = Arc::new(Mutex::new(Vec::<Value>::new()));
@@ -2467,7 +2576,10 @@ fn create_env_file_validations_modes_and_json_failure_output() {
             }
         }
         if req.method == "GET" && req.path.starts_with("/api/projects/slug-check") {
-            return (200, json!({ "slug": "my-app", "status": "available" }).to_string());
+            return (
+                200,
+                json!({ "slug": "my-app", "status": "available" }).to_string(),
+            );
         }
         if req.method == "POST" && req.path == "/api/projects/deploy" {
             let payload: Value = serde_json::from_str(&req.body).unwrap();
@@ -2597,12 +2709,35 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     let offline_cases: Vec<Vec<&str>> = vec![
         vec!["settings", "set", "-p", "app", "--branch", ""],
         vec!["settings", "set", "-p", "app", "--container-level", ""],
-        vec!["settings", "set", "-p", "app", "--cf-mode", "containers", "--port", "0"],
-        vec!["settings", "set", "-p", "app", "--build-command", "npm run build; rm -rf /"],
+        vec![
+            "settings",
+            "set",
+            "-p",
+            "app",
+            "--cf-mode",
+            "containers",
+            "--port",
+            "0",
+        ],
+        vec![
+            "settings",
+            "set",
+            "-p",
+            "app",
+            "--build-command",
+            "npm run build; rm -rf /",
+        ],
         vec!["env", "set", "1BAD_KEY", "val", "-p", "app"],
         vec!["env", "set", "BAD-KEY", "val", "-p", "app"],
         vec!["env-groups", "link", "shared-db", "app", "--project", "app"],
-        vec!["env-groups", "unlink", "shared-db", "app", "--project", "app"],
+        vec![
+            "env-groups",
+            "unlink",
+            "shared-db",
+            "app",
+            "--project",
+            "app",
+        ],
         vec!["domains", "add", "https://example.com", "-p", "app"],
         vec!["domains", "add", "example.com/path", "-p", "app"],
         vec!["domains", "add", "example.com:8080", "-p", "app"],
@@ -2703,15 +2838,37 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     // settings set --port 0 allowed on background_worker
     let ok_worker_port = weonc_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
-        .args(["--api", &server.base_url, "settings", "set", "-p", "worker-app", "--port", "0"])
+        .args([
+            "--api",
+            &server.base_url,
+            "settings",
+            "set",
+            "-p",
+            "worker-app",
+            "--port",
+            "0",
+        ])
         .output()
         .unwrap();
-    assert!(ok_worker_port.status.success(), "{}", String::from_utf8_lossy(&ok_worker_port.stderr));
+    assert!(
+        ok_worker_port.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_worker_port.stderr)
+    );
 
     // settings set --port 0 rejected on containers
     let bad_web_port = weonc_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
-        .args(["--api", &server.base_url, "settings", "set", "-p", "web-app", "--port", "0"])
+        .args([
+            "--api",
+            &server.base_url,
+            "settings",
+            "set",
+            "-p",
+            "web-app",
+            "--port",
+            "0",
+        ])
         .output()
         .unwrap();
     assert!(!bad_web_port.status.success());
@@ -2733,7 +2890,11 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
         ])
         .output()
         .unwrap();
-    assert!(auto_port.status.success(), "{}", String::from_utf8_lossy(&auto_port.stderr));
+    assert!(
+        auto_port.status.success(),
+        "{}",
+        String::from_utf8_lossy(&auto_port.stderr)
+    );
     let auto_json: Value = serde_json::from_slice(&auto_port.stdout).unwrap();
     assert_eq!(auto_json["applied"]["port"], 0);
     assert_eq!(auto_json["applied"]["cfMode"], "background_worker");
@@ -3094,7 +3255,11 @@ fn gate_rejects_malicious_callback_urls_strips_headers_escapes_query_and_uses_de
         ])
         .output()
         .unwrap();
-    assert!(open_out.status.success(), "{}", String::from_utf8_lossy(&open_out.stderr));
+    assert!(
+        open_out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&open_out.stderr)
+    );
     let open_stdout = String::from_utf8_lossy(&open_out.stdout);
     let open_stderr = String::from_utf8_lossy(&open_out.stderr);
     assert!(!open_stdout.contains("gate_tok_bidirectional_secret"));
@@ -3160,7 +3325,10 @@ fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args()
     });
 
     let upd = weonc_cmd(&cfg_dir, tmp.path())
-        .env("WEONC_UPDATE_URL", format!("{}/releases/latest?secret=TOP", update_server.base_url))
+        .env(
+            "WEONC_UPDATE_URL",
+            format!("{}/releases/latest?secret=TOP", update_server.base_url),
+        )
         .env("WEONC_ALLOW_INSECURE_TEST_UPDATE", "1")
         .args(["--verbose", "update", "--force"])
         .output()

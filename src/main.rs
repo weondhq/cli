@@ -23,7 +23,10 @@ fn main() {
     }
 }
 
-fn resolve_token_source_hint(matches: &clap::ArgMatches, warn_cli_flag: bool) -> Option<TokenSource> {
+fn resolve_token_source_hint(
+    matches: &clap::ArgMatches,
+    warn_cli_flag: bool,
+) -> Option<TokenSource> {
     match matches.value_source("token") {
         Some(ValueSource::CommandLine) => {
             if warn_cli_flag {
@@ -265,7 +268,9 @@ fn run() -> Result<()> {
                 host,
                 workspace,
                 ttl,
-            }) => commands::gate::run_open(&ctx, &target, host.as_deref(), workspace.as_deref(), ttl),
+            }) => {
+                commands::gate::run_open(&ctx, &target, host.as_deref(), workspace.as_deref(), ttl)
+            }
             Some(GateCommand::List { workspace }) => {
                 commands::gate::run_list(&ctx, workspace.as_deref())
             }
@@ -274,13 +279,9 @@ fn run() -> Result<()> {
             }
             Some(GateCommand::Close { gate_id }) => commands::gate::run_close(&ctx, &gate_id),
             None => match target {
-                Some(t) => commands::gate::run_open(
-                    &ctx,
-                    &t,
-                    host.as_deref(),
-                    workspace.as_deref(),
-                    ttl,
-                ),
+                Some(t) => {
+                    commands::gate::run_open(&ctx, &t, host.as_deref(), workspace.as_deref(), ttl)
+                }
                 None => anyhow::bail!(
                     "specify a local target (e.g. 'weonc gate localhost:5173' or 'weonc gate 3000') or a subcommand ('list', 'usage', 'close')"
                 ),

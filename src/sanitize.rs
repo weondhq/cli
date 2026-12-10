@@ -101,10 +101,7 @@ pub fn mask_access_token(token: &str) -> String {
 /// Only allows HTTPS URLs (or loopback HTTP for local development) without shell metacharacters,
 /// embedded credentials, or untrusted hosts outside Weond / the configured API host.
 pub fn is_safe_browser_url(raw: &str, api_base: &str) -> bool {
-    if raw
-        .chars()
-        .any(|c| c.is_control() || is_bidi_control(c))
-    {
+    if raw.chars().any(|c| c.is_control() || is_bidi_control(c)) {
         return false;
     }
     let trimmed = raw.trim();
@@ -214,7 +211,10 @@ mod tests {
             api
         ));
         assert!(!is_safe_browser_url("https://@weond.com/cli/connect", api));
-        assert!(!is_safe_browser_url("https://evilweond.com/cli/connect", api));
+        assert!(!is_safe_browser_url(
+            "https://evilweond.com/cli/connect",
+            api
+        ));
         assert!(!is_safe_browser_url("", api));
     }
 

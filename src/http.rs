@@ -233,7 +233,10 @@ pub fn read_bounded_body(resp: Response) -> Result<Vec<u8>> {
 /// Emits a verbose diagnostic line to stderr without touching stdout.
 pub fn verbose_log(verbose: bool, message: &str) {
     if verbose {
-        eprintln!("[verbose] {}", crate::sanitize::sanitize_terminal_text(message));
+        eprintln!(
+            "[verbose] {}",
+            crate::sanitize::sanitize_terminal_text(message)
+        );
     }
 }
 
@@ -421,10 +424,14 @@ mod tests {
     #[test]
     fn extract_and_format_rest_errors_safely() {
         assert_eq!(extract_rest_error_message(b""), None);
-        assert_eq!(extract_rest_error_message(b"<html>502 Bad Gateway</html>"), None);
+        assert_eq!(
+            extract_rest_error_message(b"<html>502 Bad Gateway</html>"),
+            None
+        );
         assert_eq!(extract_rest_error_message(br#"{"status":"fail"}"#), None);
         assert_eq!(
-            extract_rest_error_message(br#"{"error":{"message":"bad\u001b[31m input"}}"#).as_deref(),
+            extract_rest_error_message(br#"{"error":{"message":"bad\u001b[31m input"}}"#)
+                .as_deref(),
             Some("bad input")
         );
         assert_eq!(
@@ -469,12 +476,8 @@ mod tests {
             validate_gate_callback_url("https://gate.weond.app/poll?gateId=g1", ingress, api)
                 .is_ok()
         );
-        assert!(
-            validate_gate_callback_url("https://edge.weond.com/respond", ingress, api).is_ok()
-        );
-        assert!(
-            validate_gate_callback_url("https://weond.app/poll", ingress, api).is_ok()
-        );
+        assert!(validate_gate_callback_url("https://edge.weond.com/respond", ingress, api).is_ok());
+        assert!(validate_gate_callback_url("https://weond.app/poll", ingress, api).is_ok());
 
         // Local dev loopback HTTP allowed only when matching ingress/api origin
         assert!(
@@ -510,9 +513,7 @@ mod tests {
             validate_gate_callback_url("https://user:pass@gate.weond.app/poll", ingress, api)
                 .is_err()
         );
-        assert!(
-            validate_gate_callback_url("https://@gate.weond.app/poll", ingress, api).is_err()
-        );
+        assert!(validate_gate_callback_url("https://@gate.weond.app/poll", ingress, api).is_err());
         assert!(
             validate_gate_callback_url(
                 "http://127.0.0.1:9999/poll",

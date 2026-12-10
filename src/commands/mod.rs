@@ -115,7 +115,10 @@ pub fn fetch_all_projects(ctx: &Context, access_token: &str) -> Result<Vec<Resol
         bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
     }
     if status != StatusCode::OK {
-        bail!("failed to load projects ({})", format_rest_error(status, &body));
+        bail!(
+            "failed to load projects ({})",
+            format_rest_error(status, &body)
+        );
     }
 
     let parsed: ProjectsEnvelope =
@@ -326,7 +329,9 @@ pub(crate) fn validate_env_key(raw: &str) -> Result<String> {
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        || !trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
         bail!(
             "invalid environment variable key '{}'",
@@ -442,8 +447,7 @@ pub(crate) fn enrich_projects_from_catalog(
             .and_then(|c| c.get("projects"))
             .cloned()
             .unwrap_or_else(|| json!([]));
-        let parsed: Vec<ResolvedProject> =
-            serde_json::from_value(raw_projects).unwrap_or_default();
+        let parsed: Vec<ResolvedProject> = serde_json::from_value(raw_projects).unwrap_or_default();
         for item in parsed {
             if !item.id.trim().is_empty() {
                 catalog_by_id.insert(item.id.clone(), item);
@@ -553,7 +557,10 @@ mod tests {
 
     #[test]
     fn validates_and_normalizes_container_levels() {
-        assert_eq!(validate_container_level("level-nano").unwrap(), "level-nano");
+        assert_eq!(
+            validate_container_level("level-nano").unwrap(),
+            "level-nano"
+        );
         assert_eq!(validate_container_level(" nano ").unwrap(), "level-nano");
         assert_eq!(validate_container_level("LITE").unwrap(), "level-nano");
         assert_eq!(validate_container_level("spark").unwrap(), "level-spark");

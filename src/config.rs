@@ -27,8 +27,8 @@ fn read_bounded_regular_file(
         );
     }
 
-    let file = fs::File::open(path)
-        .with_context(|| format!("failed to open {}", path.display()))?;
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
     let meta = file
         .metadata()
         .with_context(|| format!("failed to inspect {}", path.display()))?;

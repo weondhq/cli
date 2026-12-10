@@ -1,5 +1,7 @@
 use crate::commands::{Context, resolve_project};
-use crate::http::{build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log};
+use crate::http::{
+    build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log,
+};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::StatusCode;

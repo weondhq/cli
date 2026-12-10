@@ -221,8 +221,9 @@ pub fn parse_gate_target(raw_target: &str, host_override: Option<&str>) -> Resul
         format!("http://{trimmed}")
     };
 
-    let parsed = url::Url::parse(&candidate_url)
-        .with_context(|| format!("invalid Gate target {raw_target:?} (use e.g. 'localhost:5173' or '3000')"))?;
+    let parsed = url::Url::parse(&candidate_url).with_context(|| {
+        format!("invalid Gate target {raw_target:?} (use e.g. 'localhost:5173' or '3000')")
+    })?;
     if parsed.scheme() != "http" {
         bail!(
             "unsupported scheme {:?} in Gate target {raw_target:?}: local Gate forwarding uses http:// on loopback",
@@ -232,7 +233,10 @@ pub fn parse_gate_target(raw_target: &str, host_override: Option<&str>) -> Resul
     if !parsed.username().is_empty() || parsed.password().is_some() {
         bail!("Gate target must not contain embedded credentials");
     }
-    if parsed.query().is_some() || parsed.fragment().is_some() || (parsed.path() != "" && parsed.path() != "/") {
+    if parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "" && parsed.path() != "/")
+    {
         bail!("Gate target must be a host and port only (e.g. 'localhost:5173')");
     }
     let host_str = parsed
@@ -374,14 +378,32 @@ pub fn run_usage(ctx: &Context, workspace: Option<&str>) -> Result<()> {
         return ctx.print_json(&data.usage);
     }
     let u = &data.usage;
-    println!("Weond Gate Usage ({} UTC)", sanitize_terminal_text(&u.month));
-    println!("  Monthly gates used:    {} / {} ({} remaining)", u.used, u.limit, u.remaining);
-    println!("  Active concurrent:     {} / {}", u.active_count, u.max_concurrent);
-    println!("  Max duration per gate: {} hours", u.max_duration_seconds / 3600);
-    println!("  Max transfer per gate: {} MiB", u.max_transfer_bytes / (1024 * 1024));
+    println!(
+        "Weond Gate Usage ({} UTC)",
+        sanitize_terminal_text(&u.month)
+    );
+    println!(
+        "  Monthly gates used:    {} / {} ({} remaining)",
+        u.used, u.limit, u.remaining
+    );
+    println!(
+        "  Active concurrent:     {} / {}",
+        u.active_count, u.max_concurrent
+    );
+    println!(
+        "  Max duration per gate: {} hours",
+        u.max_duration_seconds / 3600
+    );
+    println!(
+        "  Max transfer per gate: {} MiB",
+        u.max_transfer_bytes / (1024 * 1024)
+    );
     println!("  All-time gates opened: {}", u.total_all_time);
     println!("  All-time requests:     {}", u.total_requests);
-    println!("  All-time transfer:     {}", format_bytes(u.total_bandwidth_bytes));
+    println!(
+        "  All-time transfer:     {}",
+        format_bytes(u.total_bandwidth_bytes)
+    );
     Ok(())
 }
 
@@ -403,13 +425,25 @@ pub fn run_close(ctx: &Context, gate_id: &str) -> Result<()> {
     println!(
         "Closed gate {} (requests: {}, transfer: {}).",
         sanitize_terminal_text(clean_id),
-        result.get("requestsCount").and_then(|v| v.as_i64()).unwrap_or(0),
-        format_bytes(result.get("bandwidthBytes").and_then(|v| v.as_i64()).unwrap_or(0)),
+        result
+            .get("requestsCount")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        format_bytes(
+            result
+                .get("bandwidthBytes")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+        ),
     );
     Ok(())
 }
 
-fn close_gate_remote(ctx: &Context, access_token: &str, gate_id: &str) -> Result<serde_json::Value> {
+fn close_gate_remote(
+    ctx: &Context,
+    access_token: &str,
+    gate_id: &str,
+) -> Result<serde_json::Value> {
     let encoded_id = utf8_percent_encode(gate_id, URL_UNRESERVED_SET);
     let endpoint = format!("{}/api/gates/{encoded_id}", ctx.api_base);
     verbose_log(ctx.verbose, &format!("DELETE {endpoint}"));
@@ -493,16 +527,24 @@ pub fn run_open(
         ctx.print_json(&safe_view)?;
     } else {
         println!("Weond Gate is live!");
-        println!("  Public URL:  {}", sanitize_terminal_text(&opened.gate.url));
+        println!(
+            "  Public URL:  {}",
+            sanitize_terminal_text(&opened.gate.url)
+        );
         println!("  Forwarding:  {local_display}");
         println!("  Gate ID:     {}", sanitize_terminal_text(&opened.gate.id));
-        println!("  Expires at:  {} (hard 3-hour max)", sanitize_terminal_text(&opened.gate.expires_at));
+        println!(
+            "  Expires at:  {} (hard 3-hour max)",
+            sanitize_terminal_text(&opened.gate.expires_at)
+        );
         println!(
             "  Monthly use: {}/{} gates used ({} remaining)",
             opened.usage.used, opened.usage.limit, opened.usage.remaining
         );
         println!();
-        println!("Security shield active: browser warning page, no edge caching, 500 MiB transfer cap.");
+        println!(
+            "Security shield active: browser warning page, no edge caching, 500 MiB transfer cap."
+        );
         println!("Press Ctrl+C to close this Gate immediately.");
     }
 
@@ -576,9 +618,10 @@ pub fn run_open(
                         }
                     };
 
-                    let Some(guard) =
-                        InflightGuard::acquire(Arc::clone(&poll_inflight), GATE_MAX_INFLIGHT_REQUESTS)
-                    else {
+                    let Some(guard) = InflightGuard::acquire(
+                        Arc::clone(&poll_inflight),
+                        GATE_MAX_INFLIGHT_REQUESTS,
+                    ) else {
                         let _ = send_gate_response(
                             &respond_url,
                             &poll_gate_id,
@@ -650,7 +693,10 @@ pub fn run_open(
     }
 
     if !json_mode {
-        eprintln!("\nClosing Weond Gate {}...", sanitize_terminal_text(&gate_id));
+        eprintln!(
+            "\nClosing Weond Gate {}...",
+            sanitize_terminal_text(&gate_id)
+        );
     }
     let drain_deadline = Instant::now() + Duration::from_millis(500);
     while inflight.load(Ordering::SeqCst) > 0 && Instant::now() < drain_deadline {
@@ -911,10 +957,7 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>> {
-    let clean: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !clean.len().is_multiple_of(4) {
         bail!("invalid base64 length");
     }
@@ -1007,7 +1050,13 @@ mod tests {
 
     #[test]
     fn base64_roundtrips_binary_and_utf8() {
-        for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"hello weond gate!\x00\xff\x80"] {
+        for sample in [
+            b"".as_slice(),
+            b"a",
+            b"ab",
+            b"abc",
+            b"hello weond gate!\x00\xff\x80",
+        ] {
             let encoded = base64_encode(sample);
             let decoded = base64_decode(&encoded).unwrap();
             assert_eq!(decoded, sample);
