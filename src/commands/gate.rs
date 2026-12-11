@@ -11,16 +11,19 @@ use reqwest::header::{HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
 const GATE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
-const GATE_MAX_INFLIGHT_REQUESTS: usize = 16;
+const GATE_MAX_INFLIGHT_REQUESTS: usize = 32;
+const GATE_POLL_WORKERS: usize = 1;
+const GATE_MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 
 // RFC 3986 unreserved characters (ALPHA / DIGIT / "-" / "." / "_" / "~") remain unencoded.
 const URL_UNRESERVED_SET: &AsciiSet = &NON_ALPHANUMERIC
@@ -153,12 +156,22 @@ struct GateListEnvelope {
 #[serde(rename_all = "camelCase")]
 struct GatePendingReq {
     request_id: String,
+    #[serde(default)]
+    kind: String,
     method: String,
     path: String,
     #[serde(default)]
     headers: HashMap<String, Vec<String>>,
     #[serde(default)]
     body_base64: String,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GateWSFrame {
+    opcode: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    data_base64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -560,129 +573,178 @@ pub fn run_open(
     let inflight = Arc::new(AtomicUsize::new(0));
     let verbose = ctx.verbose;
     let json_mode = ctx.json;
-    let poll_stop = Arc::clone(&stop);
-    let poll_inflight = Arc::clone(&inflight);
-    let poll_gate_id = gate_id.clone();
+    let shared_local_client = build_client(Duration::from_secs(25))?;
+    let shared_respond_client = build_client(Duration::from_secs(20))?;
+    let batch_poll_url = build_batch_poll_url(&poll_url, 8);
 
-    thread::spawn(move || {
-        let poll_client = match build_client(Duration::from_secs(35)) {
-            Ok(c) => c,
-            Err(err) => {
-                let _ = event_tx.try_send(GateLoopEvent::Error(err));
-                return;
-            }
-        };
+    for _worker_idx in 0..GATE_POLL_WORKERS {
+        let poll_stop = Arc::clone(&stop);
+        let poll_inflight = Arc::clone(&inflight);
+        let poll_gate_id = gate_id.clone();
+        let poll_url_w = batch_poll_url.clone();
+        let raw_poll_url_w = poll_url.clone();
+        let respond_url_w = respond_url.clone();
+        let token_w = Arc::clone(&connect_token);
+        let candidates_w = Arc::clone(&local_candidates);
+        let display_w = local_display.clone();
+        let tx_w = event_tx.clone();
+        let local_cli_w = shared_local_client.clone();
+        let respond_cli_w = shared_respond_client.clone();
 
-        while !poll_stop.load(Ordering::SeqCst) {
-            let poll_resp = match poll_client
-                .get(&poll_url)
-                .header("X-Weond-Gate-Token", connect_token.as_str())
-                .send()
-            {
-                Ok(r) => r,
+        thread::spawn(move || {
+            let poll_client = match build_client(Duration::from_secs(35)) {
+                Ok(c) => c,
                 Err(err) => {
-                    if poll_stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    verbose_log(verbose, &format!("gate poll transient error: {err}"));
-                    thread::sleep(Duration::from_secs(1));
-                    continue;
+                    let _ = tx_w.try_send(GateLoopEvent::Error(err));
+                    return;
                 }
             };
 
-            match poll_resp.status() {
-                StatusCode::NO_CONTENT => continue,
-                StatusCode::GONE | StatusCode::UNAUTHORIZED => {
-                    if !json_mode {
-                        eprintln!("Weond Gate closed by server (expired or revoked).");
-                    }
-                    let _ = event_tx.try_send(GateLoopEvent::ServerClosed);
-                    return;
-                }
-                StatusCode::OK => {
-                    let raw = match read_bounded_body_limit(
-                        poll_resp,
-                        GATE_MAX_BODY_BYTES * 4 / 3 + 262_144,
-                    ) {
-                        Ok(b) => b,
-                        Err(err) => {
-                            verbose_log(verbose, &format!("gate poll read error: {err}"));
-                            continue;
+            while !poll_stop.load(Ordering::SeqCst) {
+                let poll_resp = match poll_client
+                    .get(&poll_url_w)
+                    .header("X-Weond-Gate-Token", token_w.as_str())
+                    .send()
+                {
+                    Ok(r) => r,
+                    Err(err) => {
+                        if poll_stop.load(Ordering::SeqCst) {
+                            break;
                         }
-                    };
-                    let pending: GatePendingReq = match serde_json::from_slice(&raw) {
-                        Ok(p) => p,
-                        Err(err) => {
-                            verbose_log(verbose, &format!("gate poll decode error: {err}"));
-                            continue;
-                        }
-                    };
-
-                    let Some(guard) = InflightGuard::acquire(
-                        Arc::clone(&poll_inflight),
-                        GATE_MAX_INFLIGHT_REQUESTS,
-                    ) else {
-                        let _ = send_gate_response(
-                            &respond_url,
-                            &poll_gate_id,
-                            &pending.request_id,
-                            connect_token.as_str(),
-                            &GateProxyResp {
-                                status: 503,
-                                headers: HashMap::new(),
-                                body_base64: String::new(),
-                                error: "local concurrency limit reached".to_string(),
-                            },
-                        );
+                        verbose_log(verbose, &format!("gate poll transient error: {err}"));
+                        thread::sleep(Duration::from_millis(500));
                         continue;
-                    };
+                    }
+                };
 
-                    let token_ref = Arc::clone(&connect_token);
-                    let respond_url_ref = respond_url.clone();
-                    let gate_id_ref = poll_gate_id.clone();
-                    let candidates_ref = Arc::clone(&local_candidates);
-                    let display_ref = local_display.clone();
-
-                    thread::spawn(move || {
-                        let _guard = guard;
-                        let result = forward_to_local(&candidates_ref, &pending);
-                        if !json_mode {
-                            if !result.error.is_empty() {
-                                eprintln!(
-                                    "  {} {} -> {} (could not reach {}; is your local server running?)",
-                                    sanitize_terminal_text(&pending.method),
-                                    sanitize_terminal_text(&pending.path),
-                                    result.status,
-                                    display_ref
-                                );
-                            } else {
-                                eprintln!(
-                                    "  {} {} -> {}",
-                                    sanitize_terminal_text(&pending.method),
-                                    sanitize_terminal_text(&pending.path),
-                                    result.status
-                                );
-                            }
+                match poll_resp.status() {
+                    StatusCode::NO_CONTENT => continue,
+                    StatusCode::GONE | StatusCode::UNAUTHORIZED => {
+                        if !poll_stop.swap(true, Ordering::SeqCst) && !json_mode {
+                            eprintln!("Weond Gate closed by server (expired or revoked).");
                         }
-                        let _ = send_gate_response(
-                            &respond_url_ref,
-                            &gate_id_ref,
-                            &pending.request_id,
-                            token_ref.as_str(),
-                            &result,
+                        let _ = tx_w.try_send(GateLoopEvent::ServerClosed);
+                        return;
+                    }
+                    StatusCode::OK => {
+                        let raw = match read_bounded_body_limit(
+                            poll_resp,
+                            GATE_MAX_BODY_BYTES * 4 / 3 + 262_144,
+                        ) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                verbose_log(verbose, &format!("gate poll read error: {err}"));
+                                continue;
+                            }
+                        };
+                        let batch = match parse_pending_batch(&raw) {
+                            Ok(b) => b,
+                            Err(err) => {
+                                verbose_log(verbose, &format!("gate poll decode error: {err}"));
+                                continue;
+                            }
+                        };
+
+                        for pending in batch {
+                            if pending.kind == "ws_open" {
+                                let token_ws = Arc::clone(&token_w);
+                                let respond_url_ws = respond_url_w.clone();
+                                let poll_url_ws = raw_poll_url_w.clone();
+                                let gate_id_ws = poll_gate_id.clone();
+                                let candidates_ws = Arc::clone(&candidates_w);
+                                let respond_cli_ws = respond_cli_w.clone();
+                                let stop_ws = Arc::clone(&poll_stop);
+                                thread::spawn(move || {
+                                    handle_local_websocket(
+                                        &candidates_ws,
+                                        &pending,
+                                        &poll_url_ws,
+                                        &respond_url_ws,
+                                        &gate_id_ws,
+                                        token_ws.as_str(),
+                                        &respond_cli_ws,
+                                        &stop_ws,
+                                        verbose,
+                                    );
+                                });
+                                continue;
+                            }
+
+                            let Some(guard) = InflightGuard::acquire(
+                                Arc::clone(&poll_inflight),
+                                GATE_MAX_INFLIGHT_REQUESTS,
+                            ) else {
+                                let _ = send_gate_response_with_client(
+                                    &respond_cli_w,
+                                    &respond_url_w,
+                                    &poll_gate_id,
+                                    &pending.request_id,
+                                    token_w.as_str(),
+                                    &GateProxyResp {
+                                        status: 503,
+                                        headers: HashMap::new(),
+                                        body_base64: String::new(),
+                                        error: "local concurrency limit reached".to_string(),
+                                    },
+                                );
+                                continue;
+                            };
+
+                            let token_ref = Arc::clone(&token_w);
+                            let respond_url_ref = respond_url_w.clone();
+                            let gate_id_ref = poll_gate_id.clone();
+                            let candidates_ref = Arc::clone(&candidates_w);
+                            let display_ref = display_w.clone();
+                            let local_cli_ref = local_cli_w.clone();
+                            let respond_cli_ref = respond_cli_w.clone();
+
+                            thread::spawn(move || {
+                                let _guard = guard;
+                                let result = forward_to_local_with_client(
+                                    &local_cli_ref,
+                                    &candidates_ref,
+                                    &pending,
+                                );
+                                if !json_mode {
+                                    if !result.error.is_empty() {
+                                        eprintln!(
+                                            "  {} {} -> {} (could not reach {}; is your local server running?)",
+                                            sanitize_terminal_text(&pending.method),
+                                            sanitize_terminal_text(&pending.path),
+                                            result.status,
+                                            display_ref
+                                        );
+                                    } else {
+                                        eprintln!(
+                                            "  {} {} -> {}",
+                                            sanitize_terminal_text(&pending.method),
+                                            sanitize_terminal_text(&pending.path),
+                                            result.status
+                                        );
+                                    }
+                                }
+                                let _ = send_gate_response_with_client(
+                                    &respond_cli_ref,
+                                    &respond_url_ref,
+                                    &gate_id_ref,
+                                    &pending.request_id,
+                                    token_ref.as_str(),
+                                    &result,
+                                );
+                            });
+                        }
+                    }
+                    other => {
+                        verbose_log(
+                            verbose,
+                            &format!("gate poll unexpected HTTP {}", other.as_u16()),
                         );
-                    });
-                }
-                other => {
-                    verbose_log(
-                        verbose,
-                        &format!("gate poll unexpected HTTP {}", other.as_u16()),
-                    );
-                    thread::sleep(Duration::from_secs(1));
+                        thread::sleep(Duration::from_millis(500));
+                    }
                 }
             }
-        }
-    });
+        });
+    }
 
     match event_rx.recv() {
         Ok(GateLoopEvent::ServerClosed) => return Ok(()),
@@ -779,19 +841,27 @@ fn filter_proxy_response_headers(
     resp_headers
 }
 
-fn forward_to_local(local_candidates: &[String], req: &GatePendingReq) -> GateProxyResp {
-    let local_client = match build_client(Duration::from_secs(25)) {
-        Ok(c) => c,
-        Err(_) => {
-            return GateProxyResp {
-                status: 502,
-                headers: HashMap::new(),
-                body_base64: String::new(),
-                error: "failed to initialize local HTTP client".to_string(),
-            };
-        }
-    };
+fn build_batch_poll_url(poll_url: &str, max: usize) -> String {
+    let sep = if poll_url.contains('?') { '&' } else { '?' };
+    format!("{poll_url}{sep}max={max}")
+}
 
+fn parse_pending_batch(raw: &[u8]) -> Result<Vec<GatePendingReq>> {
+    let trimmed = raw.iter().copied().find(|b| !b.is_ascii_whitespace());
+    if trimmed == Some(b'[') {
+        serde_json::from_slice::<Vec<GatePendingReq>>(raw).context("failed to decode batch")
+    } else {
+        let single =
+            serde_json::from_slice::<GatePendingReq>(raw).context("failed to decode request")?;
+        Ok(vec![single])
+    }
+}
+
+fn forward_to_local_with_client(
+    local_client: &reqwest::blocking::Client,
+    local_candidates: &[String],
+    req: &GatePendingReq,
+) -> GateProxyResp {
     let clean_path = if req.path.starts_with('/') {
         req.path.as_str()
     } else {
@@ -890,14 +960,21 @@ fn build_respond_url(respond_url: &str, gate_id: &str, request_id: &str) -> Stri
     format!("{respond_url}{sep}gateId={enc_gate}&requestId={enc_req}")
 }
 
-fn send_gate_response(
+fn build_ws_stream_url(base_url: &str, gate_id: &str, stream_id: &str) -> String {
+    let sep = if base_url.contains('?') { '&' } else { '?' };
+    let enc_gate = utf8_percent_encode(gate_id, URL_UNRESERVED_SET);
+    let enc_stream = utf8_percent_encode(stream_id, URL_UNRESERVED_SET);
+    format!("{base_url}{sep}gateId={enc_gate}&streamId={enc_stream}")
+}
+
+fn send_gate_response_with_client(
+    client: &reqwest::blocking::Client,
     respond_url: &str,
     gate_id: &str,
     request_id: &str,
     token: &str,
     payload: &GateProxyResp,
 ) -> Result<()> {
-    let client = build_client(Duration::from_secs(20))?;
     let url = build_respond_url(respond_url, gate_id, request_id);
     let _ = client
         .post(&url)
@@ -905,6 +982,342 @@ fn send_gate_response(
         .json(payload)
         .send()?;
     Ok(())
+}
+
+fn generate_ws_key() -> String {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut bytes = [0u8; 16];
+    let mixed = nanos ^ (std::process::id() as u128).rotate_left(32);
+    bytes.copy_from_slice(&mixed.to_le_bytes());
+    base64_encode(&bytes)
+}
+
+fn connect_local_loopback_ws(
+    local_candidates: &[String],
+    path: &str,
+    req_headers: &HashMap<String, Vec<String>>,
+) -> Result<(TcpStream, Option<String>)> {
+    let clean_path = if path.starts_with('/') { path } else { "/" };
+    let ws_key = generate_ws_key();
+    let mut last_err = anyhow::anyhow!("no loopback target");
+
+    for base in local_candidates {
+        let stripped = base.trim_start_matches("http://").trim_end_matches('/');
+        let mut stream = match TcpStream::connect(stripped) {
+            Ok(s) => s,
+            Err(err) => {
+                last_err = err.into();
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+
+        let mut req_str = format!(
+            "GET {clean_path} HTTP/1.1\r\nHost: {stripped}\r\nOrigin: http://{stripped}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n"
+        );
+        for (k, vals) in req_headers {
+            if k.eq_ignore_ascii_case("sec-websocket-protocol") {
+                for v in vals {
+                    let clean_v: String = v.chars().filter(|c| !c.is_control()).collect();
+                    if !clean_v.is_empty() {
+                        req_str.push_str(&format!("Sec-WebSocket-Protocol: {clean_v}\r\n"));
+                    }
+                }
+            }
+        }
+        req_str.push_str("\r\n");
+        if let Err(err) = stream.write_all(req_str.as_bytes()) {
+            last_err = err.into();
+            continue;
+        }
+        let _ = stream.flush();
+
+        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut status_line = String::new();
+        reader.read_line(&mut status_line)?;
+        if !status_line.contains(" 101 ") {
+            last_err = anyhow::anyhow!("local ws rejected: {}", status_line.trim());
+            continue;
+        }
+        let mut negotiated_proto = None;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line)?;
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            if trimmed.is_empty() {
+                break;
+            }
+            if let Some((name, val)) = trimmed.split_once(':')
+                && name.trim().eq_ignore_ascii_case("sec-websocket-protocol")
+            {
+                negotiated_proto = Some(val.trim().to_string());
+            }
+        }
+        // Clear short handshake timeout before streaming frames
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
+        return Ok((stream, negotiated_proto));
+    }
+    Err(last_err)
+}
+
+fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8], mask: bool) -> Result<()> {
+    let mut hdr = Vec::with_capacity(14 + payload.len());
+    hdr.push(0x80 | (opcode & 0x0f));
+    let mask_bit = if mask { 0x80 } else { 0x00 };
+    let len = payload.len();
+    if len <= 125 {
+        hdr.push(mask_bit | (len as u8));
+    } else if len <= 65535 {
+        hdr.push(mask_bit | 126);
+        hdr.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        hdr.push(mask_bit | 127);
+        hdr.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    if mask {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u32)
+            .unwrap_or(0x5a5a5a5a);
+        let mask_key = nanos.to_be_bytes();
+        hdr.extend_from_slice(&mask_key);
+        for (i, &b) in payload.iter().enumerate() {
+            hdr.push(b ^ mask_key[i % 4]);
+        }
+    } else {
+        hdr.extend_from_slice(payload);
+    }
+    stream.write_all(&hdr)?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn read_ws_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
+    let mut msg = Vec::new();
+    let mut first_opcode = 0u8;
+    for frag in 0..64 {
+        let mut hdr = [0u8; 2];
+        stream.read_exact(&mut hdr)?;
+        let fin = (hdr[0] & 0x80) != 0;
+        let opcode = hdr[0] & 0x0f;
+        let masked = (hdr[1] & 0x80) != 0;
+        if frag == 0 {
+            first_opcode = opcode;
+        }
+        let mut len = (hdr[1] & 0x7f) as u64;
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            stream.read_exact(&mut ext)?;
+            len = u16::from_be_bytes(ext) as u64;
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            stream.read_exact(&mut ext)?;
+            len = u64::from_be_bytes(ext);
+        }
+        if len > GATE_MAX_WS_FRAME_BYTES as u64
+            || msg.len() + (len as usize) > GATE_MAX_WS_FRAME_BYTES
+        {
+            bail!("websocket frame exceeds limit");
+        }
+        let mut mask_key = [0u8; 4];
+        if masked {
+            stream.read_exact(&mut mask_key)?;
+        }
+        let mut payload = vec![0u8; len as usize];
+        if len > 0 {
+            stream.read_exact(&mut payload)?;
+            if masked {
+                for (i, b) in payload.iter_mut().enumerate() {
+                    *b ^= mask_key[i % 4];
+                }
+            }
+        }
+        if opcode >= 0x8 {
+            return Ok((opcode, payload));
+        }
+        msg.extend_from_slice(&payload);
+        if fin {
+            return Ok((first_opcode, msg));
+        }
+    }
+    bail!("too many websocket fragments")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_local_websocket(
+    local_candidates: &[String],
+    req: &GatePendingReq,
+    poll_url: &str,
+    respond_url: &str,
+    gate_id: &str,
+    token: &str,
+    respond_client: &reqwest::blocking::Client,
+    stop: &Arc<AtomicBool>,
+    verbose: bool,
+) {
+    let (mut read_stream, negotiated_proto) =
+        match connect_local_loopback_ws(local_candidates, &req.path, &req.headers) {
+            Ok(v) => v,
+            Err(err) => {
+                verbose_log(verbose, &format!("local ws connect failed: {err}"));
+                let _ = send_gate_response_with_client(
+                    respond_client,
+                    respond_url,
+                    gate_id,
+                    &req.request_id,
+                    token,
+                    &GateProxyResp {
+                        status: 502,
+                        headers: HashMap::new(),
+                        body_base64: String::new(),
+                        error: "local websocket unreachable".to_string(),
+                    },
+                );
+                return;
+            }
+        };
+
+    let mut resp_headers = HashMap::new();
+    if let Some(proto) = negotiated_proto {
+        resp_headers.insert("Sec-WebSocket-Protocol".to_string(), vec![proto]);
+    }
+    if send_gate_response_with_client(
+        respond_client,
+        respond_url,
+        gate_id,
+        &req.request_id,
+        token,
+        &GateProxyResp {
+            status: 101,
+            headers: resp_headers,
+            body_base64: String::new(),
+            error: String::new(),
+        },
+    )
+    .is_err()
+    {
+        return;
+    }
+
+    let Ok(mut write_stream) = read_stream.try_clone() else {
+        return;
+    };
+    let ws_closed = Arc::new(AtomicBool::new(false));
+    let ws_poll_url = build_ws_stream_url(poll_url, gate_id, &req.request_id);
+    let ws_send_url = build_ws_stream_url(respond_url, gate_id, &req.request_id);
+
+    // Downstream pump: browser -> hvps-agent -> local dev server
+    let stop_down = Arc::clone(stop);
+    let closed_down = Arc::clone(&ws_closed);
+    let tok_down = token.to_string();
+    thread::spawn(move || {
+        let Ok(poll_cli) = build_client(Duration::from_secs(35)) else {
+            closed_down.store(true, Ordering::SeqCst);
+            return;
+        };
+        while !stop_down.load(Ordering::SeqCst) && !closed_down.load(Ordering::SeqCst) {
+            let resp = match poll_cli
+                .get(&ws_poll_url)
+                .header("X-Weond-Gate-Token", &tok_down)
+                .send()
+            {
+                Ok(r) => r,
+                Err(_) => {
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
+            };
+            match resp.status() {
+                StatusCode::NO_CONTENT => continue,
+                StatusCode::OK => {
+                    let Ok(raw) = read_bounded_body_limit(resp, GATE_MAX_WS_FRAME_BYTES * 4 / 3)
+                    else {
+                        break;
+                    };
+                    let Ok(frames) = serde_json::from_slice::<Vec<GateWSFrame>>(&raw) else {
+                        break;
+                    };
+                    for f in frames {
+                        let payload = if f.data_base64.is_empty() {
+                            Vec::new()
+                        } else {
+                            match base64_decode(&f.data_base64) {
+                                Ok(p) => p,
+                                Err(_) => break,
+                            }
+                        };
+                        if write_ws_frame(&mut write_stream, f.opcode, &payload, true).is_err() {
+                            closed_down.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    closed_down.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+        }
+        let _ = write_stream.shutdown(std::net::Shutdown::Both);
+    });
+
+    // Upstream pump: local dev server -> hvps-agent -> browser
+    while !stop.load(Ordering::SeqCst) && !ws_closed.load(Ordering::SeqCst) {
+        match read_ws_frame(&mut read_stream) {
+            Ok((0x8, _)) => {
+                let _ = respond_client
+                    .post(&ws_send_url)
+                    .header("X-Weond-Gate-Token", token)
+                    .json(&vec![GateWSFrame {
+                        opcode: 0x8,
+                        data_base64: String::new(),
+                    }])
+                    .send();
+                break;
+            }
+            Ok((0x9, payload)) => {
+                let _ = write_ws_frame(&mut read_stream, 0xA, &payload, true);
+            }
+            Ok((0xA, _)) => {}
+            Ok((opcode, payload)) => {
+                let frame = GateWSFrame {
+                    opcode,
+                    data_base64: if payload.is_empty() {
+                        String::new()
+                    } else {
+                        base64_encode(&payload)
+                    },
+                };
+                if respond_client
+                    .post(&ws_send_url)
+                    .header("X-Weond-Gate-Token", token)
+                    .json(&vec![frame])
+                    .send()
+                    .map(|r| !r.status().is_success())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+            }
+            Err(err) => {
+                if err.downcast_ref::<std::io::Error>().is_some_and(|e| {
+                    matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    )
+                }) {
+                    continue;
+                }
+                break;
+            }
+        }
+    }
+    ws_closed.store(true, Ordering::SeqCst);
+    let _ = read_stream.shutdown(std::net::Shutdown::Both);
 }
 
 fn read_bounded_body_limit(resp: reqwest::blocking::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -1204,5 +1617,35 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_single_and_batch_gate_polls_and_roundtrips_ws_frames() {
+        let single = br#"{"requestId":"r1","method":"GET","path":"/","headers":{}}"#;
+        let parsed_single = parse_pending_batch(single).unwrap();
+        assert_eq!(parsed_single.len(), 1);
+        assert_eq!(parsed_single[0].request_id, "r1");
+
+        let batch = br#"[{"requestId":"r1","method":"GET","path":"/a"},{"requestId":"r2","kind":"ws_open","method":"GET","path":"/__vite_hmr"}]"#;
+        let parsed_batch = parse_pending_batch(batch).unwrap();
+        assert_eq!(parsed_batch.len(), 2);
+        assert_eq!(parsed_batch[1].kind, "ws_open");
+
+        // Round-trip masked WebSocket frame over local TCP listener
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = thread::spawn(move || {
+            let (mut srv, _) = listener.accept().unwrap();
+            let (op, data) = read_ws_frame(&mut srv).unwrap();
+            assert_eq!(op, 0x1);
+            assert_eq!(data, b"{\"type\":\"update\"}");
+            write_ws_frame(&mut srv, 0x1, b"{\"type\":\"connected\"}", false).unwrap();
+        });
+        let mut cli = TcpStream::connect(addr).unwrap();
+        write_ws_frame(&mut cli, 0x1, b"{\"type\":\"update\"}", true).unwrap();
+        let (op, data) = read_ws_frame(&mut cli).unwrap();
+        assert_eq!(op, 0x1);
+        assert_eq!(data, b"{\"type\":\"connected\"}");
+        handle.join().unwrap();
     }
 }

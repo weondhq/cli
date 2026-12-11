@@ -34,7 +34,7 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.4.1
+# weonc 1.4.3
 ```
 
 ## Zero-Friction Interactive Project Creation (`weonc create`)

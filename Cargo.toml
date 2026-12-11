@@ -1,6 +1,6 @@
 [package]
 name = "weonc"
-version = "1.4.2"
+version = "1.4.3"
 edition = "2024"
 description = "Official Weond CLI — manage deployments, projects, Weond Gate previews, and live logs from your terminal"
 license = "MIT"
