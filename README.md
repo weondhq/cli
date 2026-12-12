@@ -1,4 +1,4 @@
-# weonc — Weond CLI
+# Weonc — Weond CLI
 
 Official Rust command-line interface for [Weond](https://weond.com). Authenticate with OAuth 2.0 Device Authorization Flow or Personal Access Tokens (`WEOND_TOKEN` / `--token`), interactively import and deploy GitHub repositories (`weonc create`), link local directories, manage workspaces, inspect usage & edge analytics, configure encrypted environment variables and shared env groups, manage custom domains, cron jobs, background workers, runtime settings, plugins, and stream live build & runtime logs directly from your terminal.
 
