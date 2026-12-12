@@ -34,7 +34,7 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.4.3
+# weonc 1.4.4
 ```
 
 ## Zero-Friction Interactive Project Creation (`weonc create`)
@@ -134,6 +134,8 @@ weonc logs <deployment-id-or-slug> --runtime [--since 2026-11-26T00:00:00Z] [--f
 weonc update [--check] [--force]
 weonc disconnect
 ```
+
+Gate passes WebSocket hot updates from the local development server. Use the preview host over WSS for HMR. If a framework uses a fixed localhost socket, refresh the preview to load the latest build. Versioned Vite dependencies can be reused between loads.
 
 ## CI/CD Usage
 

@@ -22,7 +22,8 @@ use zeroize::Zeroizing;
 
 const GATE_MAX_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 const GATE_MAX_INFLIGHT_REQUESTS: usize = 32;
-const GATE_POLL_WORKERS: usize = 1;
+// Keep polls waiting at the edge while prior batches travel back to the CLI.
+const GATE_POLL_WORKERS: usize = 4;
 const GATE_MAX_WS_FRAME_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 
 // RFC 3986 unreserved characters (ALPHA / DIGIT / "-" / "." / "_" / "~") remain unencoded.
@@ -857,6 +858,77 @@ fn parse_pending_batch(raw: &[u8]) -> Result<Vec<GatePendingReq>> {
     }
 }
 
+fn prepare_preview_response(
+    uri: &str,
+    headers: &mut HashMap<String, Vec<String>>,
+    body: &mut Vec<u8>,
+) {
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    let versioned_dep = path.contains("/node_modules/.vite/deps/")
+        && url::form_urlencoded::parse(query.as_bytes()).any(|(k, v)| k == "v" && !v.is_empty());
+    if versioned_dep {
+        return;
+    }
+    let policy = headers
+        .get("cache-control")
+        .map(|v| v.join(",").to_ascii_lowercase())
+        .unwrap_or_default();
+    // Development chunks often keep the same URL across builds, even on Next.js.
+    // The agent respects no-store ahead of its static-asset freshness heuristic.
+    if policy.contains("immutable")
+        || path.starts_with("/_next/static/")
+        || path.contains("/deps/")
+        || path.contains("/node_modules/.vite/")
+    {
+        headers.insert("cache-control".into(), vec!["private, no-store".into()]);
+    }
+    let html = headers
+        .get("content-type")
+        .and_then(|values| values.first())
+        .is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
+        });
+    if !html
+        || policy.contains("no-transform")
+        || body.len() > 512 * 1024
+        || [
+            "content-encoding",
+            "content-security-policy",
+            "content-disposition",
+            "content-range",
+            "digest",
+            "content-digest",
+            "content-md5",
+        ]
+        .iter()
+        .any(|key| headers.contains_key(*key))
+    {
+        return;
+    }
+    let Ok(doc) = std::str::from_utf8(body) else {
+        return;
+    };
+    // Paint only an empty Vite mount. The rule stops matching as soon as
+    // the app renders, and never changes the app's own color scheme.
+    if !doc.contains("/@vite/client")
+        || !(doc.contains(r#"id="root"></div>"#) || doc.contains(r#"id="app"></div>"#))
+        || doc.to_ascii_lowercase().contains("content-security-policy")
+    {
+        return;
+    }
+    let Some(end) = doc.find("</head>") else {
+        return;
+    };
+    const PAINT: &[u8] = b"<style>@layer gate{html:has(body > :is(#root,#app):empty:only-of-type){background-color:#0b0b0c}}</style>";
+    body.splice(end..end, PAINT.iter().copied());
+    for key in ["content-length", "etag", "last-modified"] {
+        headers.remove(key);
+    }
+    headers.insert("cache-control".into(), vec!["private, no-store".into()]);
+}
+
 fn forward_to_local_with_client(
     local_client: &reqwest::blocking::Client,
     local_candidates: &[String],
@@ -927,9 +999,9 @@ fn forward_to_local_with_client(
     };
 
     let status = resp.status().as_u16();
-    let resp_headers = filter_proxy_response_headers(resp.headers());
+    let mut resp_headers = filter_proxy_response_headers(resp.headers());
 
-    let resp_bytes = match read_bounded_body_limit(resp, GATE_MAX_BODY_BYTES) {
+    let mut resp_bytes = match read_bounded_body_limit(resp, GATE_MAX_BODY_BYTES) {
         Ok(b) => b,
         Err(_) => {
             return GateProxyResp {
@@ -940,6 +1012,10 @@ fn forward_to_local_with_client(
             };
         }
     };
+
+    if matches!(status, 200 | 304) && matches!(req.method.as_str(), "GET" | "HEAD") {
+        prepare_preview_response(clean_path, &mut resp_headers, &mut resp_bytes);
+    }
 
     GateProxyResp {
         status,
@@ -999,7 +1075,7 @@ fn connect_local_loopback_ws(
     local_candidates: &[String],
     path: &str,
     req_headers: &HashMap<String, Vec<String>>,
-) -> Result<(TcpStream, Option<String>)> {
+) -> Result<(BufReader<TcpStream>, Option<String>)> {
     let clean_path = if path.starts_with('/') { path } else { "/" };
     let ws_key = generate_ws_key();
     let mut last_err = anyhow::anyhow!("no loopback target");
@@ -1036,7 +1112,7 @@ fn connect_local_loopback_ws(
         }
         let _ = stream.flush();
 
-        let mut reader = BufReader::new(stream.try_clone()?);
+        let mut reader = BufReader::new(stream);
         let mut status_line = String::new();
         reader.read_line(&mut status_line)?;
         if !status_line.contains(" 101 ") {
@@ -1058,8 +1134,12 @@ fn connect_local_loopback_ws(
             }
         }
         // Clear short handshake timeout before streaming frames
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(45)));
-        return Ok((stream, negotiated_proto));
+        // Vite can send its connected frame in the same packet as the upgrade.
+        // Keep the handshake buffer for the entire life of the connection.
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(45)))?;
+        return Ok((reader, negotiated_proto));
     }
     Err(last_err)
 }
@@ -1096,7 +1176,7 @@ fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8], mask: bool
     Ok(())
 }
 
-fn read_ws_frame(stream: &mut TcpStream) -> Result<(u8, Vec<u8>)> {
+fn read_ws_frame(stream: &mut impl Read) -> Result<(u8, Vec<u8>)> {
     let mut msg = Vec::new();
     let mut first_opcode = 0u8;
     for frag in 0..64 {
@@ -1203,7 +1283,7 @@ fn handle_local_websocket(
         return;
     }
 
-    let Ok(mut write_stream) = read_stream.try_clone() else {
+    let Ok(mut write_stream) = read_stream.get_ref().try_clone() else {
         return;
     };
     let ws_closed = Arc::new(AtomicBool::new(false));
@@ -1280,7 +1360,7 @@ fn handle_local_websocket(
                 break;
             }
             Ok((0x9, payload)) => {
-                let _ = write_ws_frame(&mut read_stream, 0xA, &payload, true);
+                let _ = write_ws_frame(read_stream.get_mut(), 0xA, &payload, true);
             }
             Ok((0xA, _)) => {}
             Ok((opcode, payload)) => {
@@ -1317,7 +1397,7 @@ fn handle_local_websocket(
         }
     }
     ws_closed.store(true, Ordering::SeqCst);
-    let _ = read_stream.shutdown(std::net::Shutdown::Both);
+    let _ = read_stream.get_ref().shutdown(std::net::Shutdown::Both);
 }
 
 fn read_bounded_body_limit(resp: reqwest::blocking::Response, max_bytes: usize) -> Result<Vec<u8>> {
@@ -1411,6 +1491,61 @@ fn base64_decode(input: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_first_hmr_frame_coalesced_with_upgrade() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut request = BufReader::new(peer.try_clone().unwrap());
+            let mut line = String::new();
+            while request.read_line(&mut line).unwrap() > 0 && !line.ends_with("\r\n\r\n") {}
+            assert!(line.starts_with("GET /?token=dev HTTP/1.1"));
+            assert!(line.contains("Sec-WebSocket-Protocol: vite-hmr"));
+            peer.write_all(b"HTTP/1.1 101 Switching Protocols\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n\x81\x14{\"type\":\"connected\"}").unwrap();
+        });
+        let headers = HashMap::from([("Sec-WebSocket-Protocol".into(), vec!["vite-hmr".into()])]);
+        let (mut stream, protocol) =
+            connect_local_loopback_ws(&[base], "/?token=dev", &headers).unwrap();
+        assert_eq!(protocol.as_deref(), Some("vite-hmr"));
+        assert_eq!(
+            read_ws_frame(&mut stream).unwrap(),
+            (1, br#"{"type":"connected"}"#.to_vec())
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn keeps_versioned_dependencies_but_refreshes_dev_builds() {
+        let mut headers = HashMap::new();
+        let mut body = Vec::new();
+        prepare_preview_response(
+            "/node_modules/.vite/deps/react.js?v=abc",
+            &mut headers,
+            &mut body,
+        );
+        assert!(headers.is_empty());
+        prepare_preview_response("/_next/static/chunks/app.js", &mut headers, &mut body);
+        assert_eq!(headers["cache-control"], ["private, no-store"]);
+        let index = br#"<head><script src="/@vite/client"></script></head><body><div id="root"></div></body>"#;
+        headers.insert(
+            "content-type".into(),
+            vec!["text/html; charset=utf-8".into()],
+        );
+        headers.insert("etag".into(), vec!["old".into()]);
+        headers.insert(
+            "content-security-policy".into(),
+            vec!["style-src 'self'".into()],
+        );
+        body = index.to_vec();
+        prepare_preview_response("/", &mut headers, &mut body);
+        assert_eq!(body, index);
+        headers.remove("content-security-policy");
+        prepare_preview_response("/", &mut headers, &mut body);
+        assert!(!headers.contains_key("etag"));
+        assert!(String::from_utf8(body).unwrap().contains(":empty"));
+    }
 
     #[test]
     fn enforces_loopback_only_hosts() {
