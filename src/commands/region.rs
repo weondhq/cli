@@ -33,7 +33,7 @@ pub fn run_get(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
     }
 
     println!(
-        "Region policy for '{}': {} — {}",
+        "Region policy for '{}': {} ({})",
         sanitize_terminal_text(&project.slug),
         sanitize_terminal_text(policy),
         describe_policy(policy),

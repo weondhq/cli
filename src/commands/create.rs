@@ -880,7 +880,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
     }
 
     if args.no_wait {
-        println!("\nDeployment queued! Live URL once ready:");
+        println!("\nDeployment queued. Live URL once ready:");
         println!("  {}", sanitize_terminal_text(&live_url));
         if !deployment_id.is_empty() {
             println!(

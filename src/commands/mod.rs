@@ -3,6 +3,7 @@ pub mod connect;
 pub mod create;
 pub mod crons;
 pub mod deploy;
+pub mod dev;
 pub mod disconnect;
 pub mod domains;
 pub mod env;
@@ -92,6 +93,12 @@ pub struct ResolvedProject {
     pub active_deployment_id: Option<String>,
     #[serde(default)]
     pub active_deployment_status: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub framework: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
 }
 
 /// Fetches all projects accessible to the authenticated user via `/api/projects`.

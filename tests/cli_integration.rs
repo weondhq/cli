@@ -1297,7 +1297,11 @@ fn workspaces_usage_analytics_env_groups_plugins_and_projects_delete_flow() {
                                     "containerRamGibHours": 12.5,
                                     "containerRamLimitGibHours": 320,
                                     "containerCpuVcpuHours": 1.25,
-                                    "containerCpuLimitVcpuHours": 20
+                                    "containerCpuLimitVcpuHours": 20,
+                                    "storageBytes": 1073741824i64,
+                                    "storageLimitBytes": 10737418240i64,
+                                    "containerEgressGb": 2.25,
+                                    "containerEgressLimitGb": 40
                                 }
                             }
                         })
@@ -1387,6 +1391,8 @@ fn workspaces_usage_analytics_env_groups_plugins_and_projects_delete_flow() {
     assert!(usage_text.contains("pro (monthly, active)"));
     assert!(usage_text.contains("$15.00"));
     assert!(usage_text.contains("3 / 25"));
+    assert!(usage_text.contains("1 GB / 10 GB"));
+    assert!(usage_text.contains("Container egress: 2.25 / 40 GB"));
 
     // 4. analytics uses .weond/project.json linked project with --window 7d
     let an_out = run(&["analytics", "--window", "7d"]);

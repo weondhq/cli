@@ -74,7 +74,7 @@ pub fn run_list(ctx: &Context) -> Result<()> {
     }
 
     if envelope.data.projects.is_empty() {
-        println!("No projects yet. Create one from the web dashboard.");
+        println!("No projects yet. Run `weonc create` or create one from the web dashboard.");
         return Ok(());
     }
 

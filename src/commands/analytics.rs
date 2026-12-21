@@ -53,37 +53,17 @@ pub fn run(ctx: &Context, project_arg: Option<&str>, window: AnalyticsWindow) ->
     let requests = analytics
         .get("requestsCount")
         .or_else(|| analytics.get("totalRequests"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let bandwidth = analytics
-        .get("bandwidthBytes")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .and_then(Value::as_i64);
+    let bandwidth = analytics.get("bandwidthBytes").and_then(Value::as_i64);
     let err_rate = analytics
         .get("errorRatePercent")
         .or_else(|| analytics.get("errorRate"))
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let avg_lat = analytics
-        .get("avgLatencyMs")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let p95_lat = analytics
-        .get("p95LatencyMs")
-        .and_then(Value::as_f64)
-        .unwrap_or(0.0);
-    let total_deploys = analytics
-        .get("totalDeployments")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let ready_deploys = analytics
-        .get("readyDeployments")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
-    let failed_deploys = analytics
-        .get("failedDeployments")
-        .and_then(Value::as_i64)
-        .unwrap_or(0);
+        .and_then(Value::as_f64);
+    let avg_lat = analytics.get("avgLatencyMs").and_then(Value::as_f64);
+    let p95_lat = analytics.get("p95LatencyMs").and_then(Value::as_f64);
+    let total_deploys = analytics.get("totalDeployments").and_then(Value::as_i64);
+    let ready_deploys = analytics.get("readyDeployments").and_then(Value::as_i64);
+    let failed_deploys = analytics.get("failedDeployments").and_then(Value::as_i64);
 
     let up_status = uptime
         .get("status")
@@ -92,9 +72,8 @@ pub fn run(ctx: &Context, project_arg: Option<&str>, window: AnalyticsWindow) ->
     let up_pct = uptime
         .get("uptimePercent")
         .or_else(|| uptime.get("uptimePercentage"))
-        .and_then(Value::as_f64)
-        .unwrap_or(100.0);
-    let up_checks = uptime.get("checks").and_then(Value::as_i64).unwrap_or(0);
+        .and_then(Value::as_f64);
+    let up_checks = uptime.get("checks").and_then(Value::as_i64);
 
     println!(
         "Project Analytics — {} ({}) [window: {}]",
@@ -102,17 +81,89 @@ pub fn run(ctx: &Context, project_arg: Option<&str>, window: AnalyticsWindow) ->
         sanitize_terminal_text(&project.slug),
         range
     );
-    println!("  Requests:        {requests}");
-    println!("  Bandwidth:       {bandwidth} bytes");
-    println!("  Error Rate:      {err_rate:.2}%");
-    println!("  Latency:         avg {avg_lat:.1} ms | p95 {p95_lat:.1} ms");
     println!(
-        "  Deployments:     {total_deploys} total ({ready_deploys} ready, {failed_deploys} failed)"
+        "  Requests:        {}",
+        requests.map_or_else(|| "n/a".to_string(), |v| v.to_string())
     );
     println!(
-        "  90d Uptime:      {up_pct:.2}% ({}, {up_checks} observations)",
-        sanitize_terminal_text(up_status)
+        "  Bandwidth:       {}",
+        bandwidth.map_or_else(|| "n/a".to_string(), |v| format!("{v} bytes"))
+    );
+    println!(
+        "  Error Rate:      {}",
+        err_rate.map_or_else(|| "n/a".to_string(), |v| format!("{v:.2}%"))
+    );
+    println!("  Latency:         {}", format_latency(avg_lat, p95_lat));
+    println!(
+        "  Deployments:     {}",
+        format_deployments(total_deploys, ready_deploys, failed_deploys)
+    );
+    println!(
+        "  90d Uptime:      {}",
+        format_uptime(up_pct, up_status, up_checks)
     );
 
     Ok(())
+}
+
+fn format_latency(avg_lat: Option<f64>, p95_lat: Option<f64>) -> String {
+    match (avg_lat, p95_lat) {
+        (None, None) => "n/a".to_string(),
+        (avg, p95) => format!(
+            "avg {} | p95 {}",
+            avg.map_or_else(|| "n/a".to_string(), |v| format!("{v:.1} ms")),
+            p95.map_or_else(|| "n/a".to_string(), |v| format!("{v:.1} ms"))
+        ),
+    }
+}
+
+fn format_deployments(total: Option<i64>, ready: Option<i64>, failed: Option<i64>) -> String {
+    if total.is_none() && ready.is_none() && failed.is_none() {
+        return "n/a".to_string();
+    }
+    let fmt = |v: Option<i64>| v.map_or_else(|| "n/a".to_string(), |n| n.to_string());
+    format!(
+        "{} total ({} ready, {} failed)",
+        fmt(total),
+        fmt(ready),
+        fmt(failed)
+    )
+}
+
+fn format_uptime(up_pct: Option<f64>, status: &str, checks: Option<i64>) -> String {
+    let clean_status = sanitize_terminal_text(status);
+    let checks_label = checks.map_or_else(|| "n/a".to_string(), |n| n.to_string());
+    match (up_pct, checks) {
+        (Some(pct), Some(n)) if n > 0 => {
+            format!("{pct:.2}% ({clean_status}, {n} observations)")
+        }
+        (Some(pct), None) if !clean_status.eq_ignore_ascii_case("none") => {
+            format!("{pct:.2}% ({clean_status}, {checks_label} observations)")
+        }
+        _ => format!("n/a ({clean_status}, {checks_label} observations)"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_analytics_and_zero_check_uptime_do_not_fabricate_numbers() {
+        assert_eq!(format_latency(None, None), "n/a");
+        assert_eq!(format_latency(Some(12.5), None), "avg 12.5 ms | p95 n/a");
+        assert_eq!(format_deployments(None, None, None), "n/a");
+        assert_eq!(
+            format_uptime(None, "none", Some(0)),
+            "n/a (none, 0 observations)"
+        );
+        assert_eq!(
+            format_uptime(Some(100.0), "none", Some(0)),
+            "n/a (none, 0 observations)"
+        );
+        assert_eq!(
+            format_uptime(Some(99.98), "up", Some(120)),
+            "99.98% (up, 120 observations)"
+        );
+    }
 }

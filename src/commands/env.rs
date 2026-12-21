@@ -1,11 +1,20 @@
 use crate::cli::EnvTarget;
 use crate::commands::{Context, resolve_project};
-use crate::http::graphql_request;
+use crate::http::{
+    build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log,
+};
 use crate::sanitize::sanitize_terminal_text;
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::StatusCode;
+use serde::Deserialize;
 use serde_json::json;
-use std::io::Read;
-use zeroize::Zeroizing;
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
+use zeroize::{Zeroize, Zeroizing};
 
 const ARGV_VALUE_WARNING: &str = "Warning: passing an environment variable value on the command line may expose secrets in the process list or shell history; prefer '--value-stdin'.";
 
@@ -256,6 +265,534 @@ pub fn run_rm(
     Ok(())
 }
 
+const DEFAULT_ENV_PULL_FILE: &str = ".env.local";
+const MAX_LOCAL_ENV_FILE_BYTES: usize = 1024 * 1024; // 1 MiB
+
+#[derive(Debug, Deserialize, Default)]
+struct PulledEnvFields {
+    #[serde(default)]
+    env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    variables: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    vars: Option<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct PulledEnvEnvelope {
+    #[serde(default)]
+    data: Option<PulledEnvFields>,
+    #[serde(default)]
+    env: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    variables: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    vars: Option<BTreeMap<String, String>>,
+}
+
+fn zeroize_raw_map(map: &mut BTreeMap<String, String>) {
+    for val in map.values_mut() {
+        val.zeroize();
+    }
+    map.clear();
+}
+
+pub(crate) fn zeroize_env_map(map: &mut BTreeMap<String, Zeroizing<String>>) {
+    for val in map.values_mut() {
+        val.zeroize();
+    }
+    map.clear();
+}
+
+fn is_valid_dotenv_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 128
+        && !key
+            .chars()
+            .any(|c| c == '=' || c == '#' || c.is_whitespace() || c.is_control())
+}
+
+fn parse_pulled_env_response(body: &[u8]) -> Result<BTreeMap<String, Zeroizing<String>>> {
+    let mut envelope: PulledEnvEnvelope =
+        serde_json::from_slice(body).context("failed to decode environment pull response")?;
+
+    let chosen = envelope
+        .data
+        .as_mut()
+        .and_then(|d| {
+            d.env
+                .take()
+                .or_else(|| d.variables.take())
+                .or_else(|| d.vars.take())
+        })
+        .or_else(|| envelope.env.take())
+        .or_else(|| envelope.variables.take())
+        .or_else(|| envelope.vars.take())
+        .context("environment pull response is missing variables map")?;
+
+    // Zeroize any leftover duplicate maps in the envelope.
+    if let Some(ref mut data) = envelope.data {
+        if let Some(ref mut m) = data.env {
+            zeroize_raw_map(m);
+        }
+        if let Some(ref mut m) = data.variables {
+            zeroize_raw_map(m);
+        }
+        if let Some(ref mut m) = data.vars {
+            zeroize_raw_map(m);
+        }
+    }
+    if let Some(ref mut m) = envelope.env {
+        zeroize_raw_map(m);
+    }
+    if let Some(ref mut m) = envelope.variables {
+        zeroize_raw_map(m);
+    }
+    if let Some(ref mut m) = envelope.vars {
+        zeroize_raw_map(m);
+    }
+
+    let mut out = BTreeMap::new();
+    for (raw_key, mut raw_val) in chosen {
+        let key = raw_key.trim().to_string();
+        if !is_valid_dotenv_key(&key) {
+            raw_val.zeroize();
+            bail!(
+                "server returned invalid environment variable key '{}'",
+                sanitize_terminal_text(&key)
+            );
+        }
+        out.insert(key, Zeroizing::new(raw_val));
+    }
+    Ok(out)
+}
+
+pub(crate) fn fetch_project_env_vars(
+    ctx: &Context,
+    access_token: &str,
+    project_id: &str,
+    environment: EnvTarget,
+) -> Result<BTreeMap<String, Zeroizing<String>>> {
+    let encoded_id = utf8_percent_encode(project_id, NON_ALPHANUMERIC).to_string();
+    let endpoint = format!(
+        "{}/api/projects/{encoded_id}/env/pull?environment={}",
+        ctx.api_base,
+        environment.as_str()
+    );
+    verbose_log(ctx.verbose, &format!("GET {endpoint}"));
+    let client = build_client(Duration::from_secs(20))?;
+    let resp = client
+        .get(&endpoint)
+        .bearer_auth(access_token)
+        .send()
+        .context("failed to pull environment variables")?;
+
+    let status = resp.status();
+    verbose_log(
+        ctx.verbose,
+        &format!("GET {endpoint} -> HTTP {}", status.as_u16()),
+    );
+    let body = Zeroizing::new(read_bounded_body(resp)?);
+    if status == StatusCode::UNAUTHORIZED {
+        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+    }
+    if status != StatusCode::OK {
+        bail!(
+            "failed to pull environment variables ({})",
+            format_rest_error(status, &body)
+        );
+    }
+    parse_pulled_env_response(&body)
+}
+
+pub(crate) fn validate_env_target_path(raw: &Path) -> Result<PathBuf> {
+    if raw.as_os_str().is_empty() {
+        bail!("target file path cannot be empty");
+    }
+    for comp in raw.components() {
+        if matches!(comp, Component::ParentDir) {
+            bail!(
+                "refusing path with parent directory traversal ('..'): {}",
+                raw.display()
+            );
+        }
+    }
+    if raw.file_name().is_none() {
+        bail!("invalid target file path: {}", raw.display());
+    }
+
+    // For relative paths, ensure no intermediate existing directory component is a symlink.
+    if raw.is_relative() {
+        let mut prefix = PathBuf::new();
+        for comp in raw.components() {
+            prefix.push(comp);
+            match fs::symlink_metadata(&prefix) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        bail!("refusing symlinked path at {}", prefix.display());
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => break,
+                Err(err) => {
+                    return Err(err)
+                        .with_context(|| format!("failed to inspect {}", prefix.display()));
+                }
+            }
+        }
+    }
+
+    match fs::symlink_metadata(raw) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!("refusing symlinked target file at {}", raw.display());
+            }
+            if !meta.file_type().is_file() {
+                bail!("refusing non-regular target file at {}", raw.display());
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", raw.display()));
+        }
+    }
+
+    Ok(raw.to_path_buf())
+}
+
+pub(crate) fn format_dotenv_value(val: &str) -> String {
+    let needs_quotes = val.is_empty()
+        || val.bytes().any(|b| {
+            !matches!(
+                b,
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-' | b'.' | b'/' | b':' | b'@'
+            )
+        });
+    if !needs_quotes {
+        return val.to_string();
+    }
+    let mut out = String::with_capacity(val.len() + 4);
+    out.push('"');
+    for ch in val.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '$' => out.push_str("\\$"),
+            '\0' => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+pub(crate) fn serialize_dotenv(
+    vars: &BTreeMap<String, Zeroizing<String>>,
+    header_comment: Option<&str>,
+) -> Zeroizing<String> {
+    let mut buf = Zeroizing::new(String::new());
+    if let Some(comment) = header_comment {
+        let clean = sanitize_terminal_text(comment);
+        if !clean.is_empty() {
+            buf.push_str("# ");
+            buf.push_str(&clean);
+            buf.push('\n');
+        }
+    }
+    for (k, v) in vars {
+        buf.push_str(k);
+        buf.push('=');
+        let mut formatted = format_dotenv_value(v.as_str());
+        buf.push_str(&formatted);
+        formatted.zeroize();
+        buf.push('\n');
+    }
+    buf
+}
+
+pub(crate) fn parse_dotenv_str(raw: &str) -> BTreeMap<String, Zeroizing<String>> {
+    let mut out = BTreeMap::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let body = trimmed
+            .strip_prefix("export ")
+            .map(str::trim_start)
+            .unwrap_or(trimmed);
+        let Some((raw_key, raw_val)) = body.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if !is_valid_dotenv_key(key) {
+            continue;
+        }
+        let val_trimmed = raw_val.trim_start();
+        let parsed_val = if let Some(after_open) = val_trimmed.strip_prefix('"') {
+            let mut decoded = String::new();
+            let mut chars = after_open.chars();
+            while let Some(ch) = chars.next() {
+                if ch == '"' {
+                    break;
+                }
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('n') => decoded.push('\n'),
+                        Some('r') => decoded.push('\r'),
+                        Some('t') => decoded.push('\t'),
+                        Some('\\') => decoded.push('\\'),
+                        Some('"') => decoded.push('"'),
+                        Some('$') => decoded.push('$'),
+                        Some(other) => {
+                            decoded.push('\\');
+                            decoded.push(other);
+                        }
+                        None => break,
+                    }
+                } else {
+                    decoded.push(ch);
+                }
+            }
+            decoded
+        } else if let Some(after_open) = val_trimmed.strip_prefix('\'') {
+            match after_open.split_once('\'') {
+                Some((inner, _)) => inner.to_string(),
+                None => after_open.to_string(),
+            }
+        } else {
+            let mut unquoted = val_trimmed.trim_end();
+            if let Some(idx) = unquoted.find(" #") {
+                unquoted = unquoted[..idx].trim_end();
+            }
+            unquoted.to_string()
+        };
+        out.insert(key.to_string(), Zeroizing::new(parsed_val));
+    }
+    out
+}
+
+pub(crate) fn load_dotenv_file_if_present(
+    path: &Path,
+) -> Result<Option<BTreeMap<String, Zeroizing<String>>>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                bail!("refusing symlinked dotenv file at {}", path.display());
+            }
+            if !meta.file_type().is_file() {
+                bail!("refusing non-regular dotenv file at {}", path.display());
+            }
+            if meta.len() > MAX_LOCAL_ENV_FILE_BYTES as u64 {
+                bail!(
+                    "dotenv file at {} exceeds maximum allowed size ({MAX_LOCAL_ENV_FILE_BYTES} bytes)",
+                    path.display()
+                );
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", path.display()));
+        }
+    }
+
+    let file =
+        fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
+    let mut raw_bytes = Zeroizing::new(Vec::new());
+    file.take((MAX_LOCAL_ENV_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut raw_bytes)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    if raw_bytes.len() > MAX_LOCAL_ENV_FILE_BYTES {
+        bail!(
+            "dotenv file at {} exceeds maximum allowed size ({MAX_LOCAL_ENV_FILE_BYTES} bytes)",
+            path.display()
+        );
+    }
+    let text = Zeroizing::new(
+        String::from_utf8(std::mem::take(&mut *raw_bytes))
+            .with_context(|| format!("dotenv file at {} is not valid UTF-8", path.display()))?,
+    );
+    Ok(Some(parse_dotenv_str(&text)))
+}
+
+fn confirm_overwrite_if_needed(path: &Path, yes: bool, json_mode: bool) -> Result<()> {
+    let exists = match fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => false,
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to inspect {}", path.display()));
+        }
+    };
+    if !exists || yes {
+        return Ok(());
+    }
+    if json_mode {
+        bail!(
+            "target file '{}' already exists; pass --yes to overwrite",
+            sanitize_terminal_text(&path.display().to_string())
+        );
+    }
+    eprint!(
+        "File '{}' already exists. Overwrite it? [y/N]: ",
+        sanitize_terminal_text(&path.display().to_string())
+    );
+    let _ = io::stderr().flush();
+    let mut input = String::new();
+    let n = io::stdin()
+        .lock()
+        .read_line(&mut input)
+        .context("failed to read confirmation from stdin")?;
+    if n == 0 {
+        bail!(
+            "target file '{}' already exists; pass --yes to overwrite",
+            sanitize_terminal_text(&path.display().to_string())
+        );
+    }
+    let ans = input.trim();
+    if !ans.eq_ignore_ascii_case("y") && !ans.eq_ignore_ascii_case("yes") {
+        bail!(
+            "aborted without modifying '{}'",
+            sanitize_terminal_text(&path.display().to_string())
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn write_env_file_atomic(
+    path: &Path,
+    vars: &BTreeMap<String, Zeroizing<String>>,
+    header_comment: Option<&str>,
+    yes: bool,
+    json_mode: bool,
+) -> Result<()> {
+    let validated = validate_env_target_path(path)?;
+    confirm_overwrite_if_needed(&validated, yes, json_mode)?;
+
+    let parent_dir = match validated.parent() {
+        Some(p) if !p.as_os_str().is_empty() => {
+            fs::create_dir_all(p)
+                .with_context(|| format!("failed to create directory {}", p.display()))?;
+            p.to_path_buf()
+        }
+        _ => PathBuf::from("."),
+    };
+
+    let payload = serialize_dotenv(vars, header_comment);
+    let file_name = validated
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(".env.local");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_path = parent_dir.join(format!(".{file_name}.tmp.{pid}.{nanos}"));
+
+    let write_res = (|| -> Result<()> {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+
+        let mut file = opts
+            .open(&tmp_path)
+            .with_context(|| format!("failed to open {} for writing", tmp_path.display()))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .with_context(|| {
+                    format!(
+                        "failed to enforce 0600 permissions on {}",
+                        tmp_path.display()
+                    )
+                })?;
+        }
+
+        file.write_all(payload.as_bytes())
+            .with_context(|| format!("failed to write {}", tmp_path.display()))?;
+        file.sync_all()
+            .with_context(|| format!("failed to flush {}", tmp_path.display()))?;
+        drop(file);
+
+        fs::rename(&tmp_path, &validated)
+            .with_context(|| format!("failed to atomically write {}", validated.display()))?;
+        Ok(())
+    })();
+
+    drop(payload);
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn build_pull_json_metadata(
+    file: &str,
+    project_slug: &str,
+    environment: EnvTarget,
+    count: usize,
+) -> serde_json::Value {
+    json!({
+        "file": file,
+        "project": project_slug,
+        "environment": environment.as_str(),
+        "count": count,
+    })
+}
+
+pub fn run_pull(
+    ctx: &Context,
+    file: Option<&Path>,
+    project_slug: Option<&str>,
+    environment: EnvTarget,
+    yes: bool,
+) -> Result<()> {
+    let target_path = file.unwrap_or_else(|| Path::new(DEFAULT_ENV_PULL_FILE));
+    let validated_path = validate_env_target_path(target_path)?;
+    confirm_overwrite_if_needed(&validated_path, yes, ctx.json)?;
+
+    let auth = ctx.resolve_auth()?;
+    let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
+    let mut vars =
+        fetch_project_env_vars(ctx, auth.access_token.as_str(), &project.id, environment)?;
+    let count = vars.len();
+
+    let header = format!(
+        "Pulled by weonc for '{}' ({})",
+        project.slug,
+        environment.as_str()
+    );
+    let write_result = write_env_file_atomic(&validated_path, &vars, Some(&header), true, ctx.json);
+    zeroize_env_map(&mut vars);
+    write_result?;
+
+    let display_file = validated_path.display().to_string();
+    if ctx.json {
+        return ctx.print_json(&build_pull_json_metadata(
+            &display_file,
+            &project.slug,
+            environment,
+            count,
+        ));
+    }
+
+    println!(
+        "Pulled {count} environment variable{} for '{}' ({}) into {}.",
+        if count == 1 { "" } else { "s" },
+        sanitize_terminal_text(&project.slug),
+        environment.as_str(),
+        sanitize_terminal_text(&display_file)
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -315,5 +852,195 @@ mod tests {
         .unwrap();
         assert_eq!(lf_val.as_str(), "line1\nline2");
         assert!(warn_lf.is_empty());
+    }
+
+    #[test]
+    fn quotes_and_roundtrips_dotenv_special_characters() {
+        let mut vars = BTreeMap::new();
+        vars.insert("PLAIN".into(), Zeroizing::new("hello_world-1.0".into()));
+        vars.insert("EMPTY".into(), Zeroizing::new(String::new()));
+        vars.insert("SPACES".into(), Zeroizing::new("hello world".into()));
+        vars.insert("DOLLAR".into(), Zeroizing::new("p@ss$word".into()));
+        vars.insert("QUOTES_SLASH".into(), Zeroizing::new("a\"b\\c".into()));
+        vars.insert(
+            "MULTILINE".into(),
+            Zeroizing::new("line1\nline2\r\nline3".into()),
+        );
+
+        let serialized = serialize_dotenv(&vars, Some("Pulled test"));
+        assert!(serialized.contains("PLAIN=hello_world-1.0\n"));
+        assert!(serialized.contains("EMPTY=\"\"\n"));
+        assert!(serialized.contains("DOLLAR=\"p@ss\\$word\"\n"));
+        assert!(serialized.contains("QUOTES_SLASH=\"a\\\"b\\\\c\"\n"));
+        assert!(serialized.contains("MULTILINE=\"line1\\nline2\\r\\nline3\"\n"));
+
+        let parsed = parse_dotenv_str(&serialized);
+        assert_eq!(
+            parsed.get("PLAIN").map(|s| s.as_str()),
+            Some("hello_world-1.0")
+        );
+        assert_eq!(parsed.get("EMPTY").map(|s| s.as_str()), Some(""));
+        assert_eq!(
+            parsed.get("SPACES").map(|s| s.as_str()),
+            Some("hello world")
+        );
+        assert_eq!(parsed.get("DOLLAR").map(|s| s.as_str()), Some("p@ss$word"));
+        assert_eq!(
+            parsed.get("QUOTES_SLASH").map(|s| s.as_str()),
+            Some("a\"b\\c")
+        );
+        assert_eq!(
+            parsed.get("MULTILINE").map(|s| s.as_str()),
+            Some("line1\nline2\r\nline3")
+        );
+
+        zeroize_env_map(&mut vars);
+        assert!(vars.is_empty());
+    }
+
+    #[test]
+    fn pull_rejects_traversal_symlinks_and_enforces_0600_and_no_json_secret_leak() {
+        use std::io::{Read as _, Write as _};
+        use std::net::TcpListener;
+        use tempfile::tempdir;
+
+        let tmp = tempdir().unwrap();
+
+        // Reject path traversal before network.
+        assert!(
+            validate_env_target_path(Path::new("../.env.local"))
+                .unwrap_err()
+                .to_string()
+                .contains("traversal")
+        );
+        assert!(
+            validate_env_target_path(Path::new("sub/../.env.local"))
+                .unwrap_err()
+                .to_string()
+                .contains("traversal")
+        );
+
+        // Reject symlinked target files and directories.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real = tmp.path().join("real.txt");
+            fs::write(&real, "keep").unwrap();
+            let sym = tmp.path().join("sym.env");
+            symlink(&real, &sym).unwrap();
+            assert!(
+                validate_env_target_path(&sym)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("symlink")
+            );
+        }
+
+        // Write atomically with 0o600 permissions and overwrite protection.
+        let target = tmp.path().join(".env.local");
+        let mut vars = BTreeMap::new();
+        vars.insert("SECRET_KEY".into(), Zeroizing::new("s3cr3t$val".into()));
+        write_env_file_atomic(&target, &vars, None, false, true).unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Refuses overwrite without --yes.
+        assert!(
+            write_env_file_atomic(&target, &vars, None, false, true)
+                .unwrap_err()
+                .to_string()
+                .contains("already exists")
+        );
+        // Overwrites cleanly with --yes and leaves no temp files.
+        write_env_file_atomic(&target, &vars, None, true, true).unwrap();
+        let entries: Vec<String> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(!entries.iter().any(|n| n.contains(".tmp.")));
+        assert!(entries.contains(&".env.local".to_string()));
+
+        // Full pull HTTP roundtrip against mock server.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for idx in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let body = if idx == 0 {
+                    assert!(req.starts_with("GET /api/projects "));
+                    json!({
+                        "data": {
+                            "projects": [{
+                                "id": "proj-env-1",
+                                "slug": "my-app",
+                                "workspaceId": "ws-1"
+                            }]
+                        }
+                    })
+                    .to_string()
+                } else {
+                    assert!(req.starts_with(
+                        "GET /api/projects/proj%2Denv%2D1/env/pull?environment=preview "
+                    ));
+                    json!({
+                        "data": {
+                            "env": {
+                                "API_SECRET": "top$ecret\nline2",
+                                "PUBLIC_NAME": "weond"
+                            }
+                        }
+                    })
+                    .to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+
+        let pulled_path = tmp.path().join(".env.preview");
+        let ctx = Context {
+            api_base: format!("http://{addr}"),
+            json: true,
+            verbose: false,
+            token_override: Some(Zeroizing::new("tok_test".into())),
+            token_source_hint: None,
+        };
+        run_pull(
+            &ctx,
+            Some(&pulled_path),
+            Some("my-app"),
+            EnvTarget::Preview,
+            false,
+        )
+        .unwrap();
+        handle.join().unwrap();
+
+        let disk_content = fs::read_to_string(&pulled_path).unwrap();
+        assert!(disk_content.contains("API_SECRET=\"top\\$ecret\\nline2\""));
+        assert!(disk_content.contains("PUBLIC_NAME=weond"));
+
+        let meta_json = build_pull_json_metadata(
+            &pulled_path.display().to_string(),
+            "my-app",
+            EnvTarget::Preview,
+            2,
+        );
+        let meta_str = meta_json.to_string();
+        assert_eq!(meta_json["project"], "my-app");
+        assert_eq!(meta_json["environment"], "preview");
+        assert_eq!(meta_json["count"], 2);
+        assert!(!meta_str.contains("top$ecret"));
+        assert!(!meta_str.contains("API_SECRET"));
     }
 }

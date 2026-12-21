@@ -540,7 +540,7 @@ pub fn run_open(
         });
         ctx.print_json(&safe_view)?;
     } else {
-        println!("Weond Gate is live!");
+        println!("Weond Gate is live.");
         println!(
             "  Public URL:  {}",
             sanitize_terminal_text(&opened.gate.url)
@@ -858,6 +858,36 @@ fn parse_pending_batch(raw: &[u8]) -> Result<Vec<GatePendingReq>> {
     }
 }
 
+const GATE_PERMISSIONS_POLICY: &str = "camera=(), microphone=(), geolocation=(), usb=(), bluetooth=(), serial=(), hid=(), display-capture=(), payment=(), loopback-network=(), local-network=(), local-network-access=()";
+
+fn strip_vite_loopback_hmr_fallback(body: &mut Vec<u8>) -> bool {
+    let Ok(script) = std::str::from_utf8(body) else {
+        return false;
+    };
+    const NEEDLE: &str = "const directSocketHost = ";
+    let Some(start) = script.find(NEEDLE) else {
+        return false;
+    };
+    let rest = &script[start + NEEDLE.len()..];
+    let Some(semi) = rest.find(';') else {
+        return false;
+    };
+    let value = rest[..semi].trim();
+    if value == "socketHost" {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if !lower.contains("localhost") && !lower.contains("127.0.0.1") && !lower.contains("::1") {
+        return false;
+    }
+    let mut rewritten = String::with_capacity(script.len());
+    rewritten.push_str(&script[..start + NEEDLE.len()]);
+    rewritten.push_str("socketHost");
+    rewritten.push_str(&rest[semi..]);
+    *body = rewritten.into_bytes();
+    true
+}
+
 fn prepare_preview_response(
     uri: &str,
     headers: &mut HashMap<String, Vec<String>>,
@@ -882,6 +912,16 @@ fn prepare_preview_response(
     {
         headers.insert("cache-control".into(), vec!["private, no-store".into()]);
     }
+    if (path == "/@vite/client" || path.ends_with("/@vite/client"))
+        && !headers.contains_key("content-encoding")
+        && strip_vite_loopback_hmr_fallback(body)
+    {
+        for key in ["content-length", "etag", "last-modified"] {
+            headers.remove(key);
+        }
+        headers.insert("cache-control".into(), vec!["private, no-store".into()]);
+        return;
+    }
     let html = headers
         .get("content-type")
         .and_then(|values| values.first())
@@ -890,6 +930,12 @@ fn prepare_preview_response(
                 .next()
                 .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
         });
+    if html {
+        headers.insert(
+            "permissions-policy".into(),
+            vec![GATE_PERMISSIONS_POLICY.into()],
+        );
+    }
     if !html
         || policy.contains("no-transform")
         || body.len() > 512 * 1024
@@ -1545,6 +1591,20 @@ mod tests {
         prepare_preview_response("/", &mut headers, &mut body);
         assert!(!headers.contains_key("etag"));
         assert!(String::from_utf8(body).unwrap().contains(":empty"));
+        assert!(headers["permissions-policy"][0].contains("loopback-network=()"));
+        assert!(headers["permissions-policy"][0].contains("local-network=()"));
+
+        let mut vite_headers = HashMap::new();
+        vite_headers.insert("etag".into(), vec!["\"v1\"".into()]);
+        let mut vite_body = br#"const socketHost = "example.weond.app:/";
+const directSocketHost = "localhost:5173/";
+console.log(directSocketHost);"#
+            .to_vec();
+        prepare_preview_response("/@vite/client", &mut vite_headers, &mut vite_body);
+        let rewritten = String::from_utf8(vite_body).unwrap();
+        assert!(rewritten.contains("const directSocketHost = socketHost;"));
+        assert!(!rewritten.contains("localhost:5173"));
+        assert!(!vite_headers.contains_key("etag"));
     }
 
     #[test]

@@ -78,7 +78,25 @@ fn run() -> Result<()> {
         Command::Rollback {
             deployment_id,
             project,
-        } => commands::rollback::run(&ctx, &deployment_id, project.as_deref()),
+        } => commands::rollback::run(&ctx, deployment_id.as_deref(), project.as_deref()),
+        Command::Dev {
+            project,
+            environment,
+            port,
+            upstream,
+            command,
+            no_pull,
+        } => commands::dev::run(
+            &ctx,
+            commands::dev::DevOptions {
+                project_slug: project.as_deref(),
+                environment,
+                port,
+                upstream: upstream.as_deref(),
+                command: command.as_deref(),
+                no_pull,
+            },
+        ),
         Command::Env { command } => match command {
             EnvCommand::List { project, env } => {
                 commands::env::run_list(&ctx, project.as_deref(), env)
@@ -99,6 +117,14 @@ fn run() -> Result<()> {
             ),
             EnvCommand::Rm { key, project, env } => {
                 commands::env::run_rm(&ctx, &key, project.as_deref(), env)
+            }
+            EnvCommand::Pull {
+                file,
+                project,
+                environment,
+                yes,
+            } => {
+                commands::env::run_pull(&ctx, file.as_deref(), project.as_deref(), environment, yes)
             }
         },
         Command::Domains { command } => match command {

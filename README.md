@@ -1,6 +1,8 @@
-# weonc — Weond CLI
+# weonc: Weond CLI
 
-Official Rust command-line interface for [Weond](https://weond.com). Authenticate with OAuth 2.0 Device Authorization Flow or Personal Access Tokens (`WEOND_TOKEN` / `--token`), interactively import and deploy GitHub repositories (`weonc create`), link local directories, manage workspaces, inspect usage & edge analytics, configure encrypted environment variables and shared env groups, manage custom domains, cron jobs, background workers, runtime settings, plugins, and stream live build & runtime logs directly from your terminal.
+Official Rust command-line interface for [Weond](https://weond.com). Sign in with OAuth 2.0 Device Authorization Flow or a Personal Access Token (`WEOND_TOKEN` / `--token`).
+
+Use `weonc` to import and deploy GitHub repositories, open temporary HTTPS local previews with Weond Gate, manage workspaces, environment variables, shared environment groups, custom domains, cron jobs, plugins, and runtime settings, and stream build or runtime logs from your terminal.
 
 ## Installation
 
@@ -19,7 +21,7 @@ irm https://weond.com/cli.ps1 | iex
 ### Build from source (Rust 1.85+)
 
 ```bash
-cargo install --git https://github.com/weondhq/cli.git
+cargo install --locked --git https://github.com/weondhq/cli.git
 ```
 
 Or clone directly:
@@ -34,12 +36,12 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.4.4
+# weonc 1.4.5
 ```
 
-## Zero-Friction Interactive Project Creation (`weonc create`)
+## Interactive Project Creation (`weonc create`)
 
-Launch the interactive GitHub repository picker (arrow keys / `Ctrl+P` / `Ctrl+N`, live type-to-filter search, `Enter` to select, `Esc` to cancel), automatically inspect framework/runtime/build settings via `InspectRepo`, allocate an available `<slug>.weond.app` subdomain, link `.weond/project.json` when inside a matching Git clone, and stream live build logs until your app is live:
+Run `weonc create` to launch the interactive GitHub repository picker (navigate with arrow keys or `Ctrl+P` / `Ctrl+N`, type to filter, press `Enter` to select, or `Esc` to cancel). Weond inspects the repository to detect framework and build settings, reserves an available `<slug>.weond.app` subdomain, links `.weond/project.json` when you are inside a matching Git clone, and streams live build logs until the deployment is ready:
 
 ```bash
 # Interactive TUI GitHub repository picker + auto-detection + live build log stream
@@ -74,9 +76,9 @@ weonc projects create --repo owner/my-app
 weonc projects delete my-app --yes
 weonc link my-app
 
-# 4. Trigger deployments & instant zero-downtime rollbacks
+# 4. Trigger deployments & rollbacks
 weonc deploy [slug] [--branch staging]
-weonc rollback <deployment-id> [-p my-app]
+weonc rollback [deployment-id] [-p my-app]
 
 # 5. View workspace usage, credits, quotas, and project edge analytics / 90d uptime
 weonc usage [--workspace my-team-slug]
@@ -84,6 +86,7 @@ weonc analytics [my-app] [--window 24h|7d|30d]
 
 # 6. Manage project environment variables & shared workspace env groups
 weonc env list [-p my-app] [-e production]
+weonc env pull [.env.local] [-p my-app] [-e development|preview|production] [-y]
 weonc env set API_URL https://api.example.com [-p my-app] [-e production|preview|development]
 weonc env rm API_URL [-p my-app] [-e production]
 
@@ -118,7 +121,11 @@ weonc settings set [-p my-app] [--container-level level-core] [--port 8080] [--h
 weonc region get [-p my-app]
 weonc region set eu [-p my-app]
 
-# 9. Open a temporary authenticated HTTPS preview Gate (max 3 hours, 20/month)
+# 9. Run a local development proxy with pulled env vars and weond.json routing
+weonc dev [-p my-app] [-e development] [--port 3000] [--command "npm run dev"]
+weonc dev --upstream 127.0.0.1:5173 --no-pull
+
+# 10. Open a temporary authenticated HTTPS preview Gate (max 3 hours, 20/month)
 weonc gate localhost:5173
 weonc gate 3000
 weonc gate open 127.0.0.1:8080 --ttl 3600
@@ -126,13 +133,50 @@ weonc gate list
 weonc gate usage
 weonc gate close <gate-id>
 
-# 10. View or live-stream deployment build or runtime logs
+# 11. View or live-stream deployment build or runtime logs
 weonc logs <deployment-id-or-slug> [-n 100] [--follow]
 weonc logs <deployment-id-or-slug> --runtime [--since 2026-11-26T00:00:00Z] [--follow]
 
-# 11. Self-update CLI binary or disconnect session
+# 12. Self-update CLI binary or disconnect session
 weonc update [--check] [--force]
 weonc disconnect
+```
+
+## Local Development (`weonc env pull` and `weonc dev`)
+
+Pull decrypted project environment variables into a local dotenv file:
+
+```bash
+weonc env pull
+weonc env pull .env.preview -p my-app -e preview --yes
+```
+
+`weonc env pull` writes atomically with `0600` file permissions on Unix, escapes special characters (`\`, `"`, `\n`, `\r`, `$`), rejects symlink targets and `..` path traversal, and omits raw secret values from `--json` output.
+
+Run `weonc dev` to start a local HTTP and WebSocket proxy on `127.0.0.1:3000` (configurable with `--port`) that pulls environment variables, falls back to `.env.local` (or skips remote fetches with `--no-pull`), and applies routing rules from `weond.json` (`basePath`, `redirects`, `rewrites`, and `headers`). You can launch a child dev server on an ephemeral loopback port with `--command` or forward to an existing loopback server with `--upstream`:
+
+```json
+{
+  "basePath": "/docs",
+  "redirects": [
+    { "source": "/legacy/:slug", "destination": "/guides/:slug", "permanent": true }
+  ],
+  "rewrites": [
+    { "source": "/api/:path*", "destination": "/v1/:path*" }
+  ],
+  "headers": [
+    { "source": "/assets/*", "headers": [{ "key": "Cache-Control", "value": "public, max-age=3600" }] }
+  ]
+}
+```
+
+## Fast Rollback (`weonc rollback`)
+
+Omit the deployment ID to roll back the latest faulty deployment and restore the previous healthy deployment (reusing retained build artifacts when available, or triggering a rebuild otherwise). Pass an explicit deployment ID to promote a specific completed deployment to production:
+
+```bash
+weonc rollback -p my-app
+weonc rollback <deployment-id> -p my-app
 ```
 
 Gate passes WebSocket hot updates from the local development server. Use the preview host over WSS for HMR. If a framework uses a fixed localhost socket, refresh the preview to load the latest build. Versioned Vite dependencies can be reused between loads.
@@ -150,7 +194,7 @@ WEOND_TOKEN="$CI_WEOND_TOKEN" weonc deploy my-app
 | Flag / Environment Variable | Default | Description |
 | --- | --- | --- |
 | `--api` / `WEOND_API_URL` | `https://api.weond.com` | Control plane API base URL (`https://` required for remote hosts; `http://localhost` / `127.0.0.1` allowed for local development) |
-| `--token` / `WEOND_TOKEN` | — | Personal Access Token or API bearer token (overrides `token.json` without persisting to disk) |
+| `--token` / `WEOND_TOKEN` | (none) | Personal Access Token or API bearer token (overrides `token.json` without persisting to disk) |
 | `--json` | `false` | Output machine-readable JSON |
 | `-v` / `--verbose` | `false` | Enable verbose diagnostic output on `stderr` |
 
@@ -166,4 +210,4 @@ WEOND_TOKEN="$CI_WEOND_TOKEN" weonc deploy my-app
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

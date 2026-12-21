@@ -153,11 +153,11 @@ pub struct CreateArgs {
     #[arg(long)]
     pub port: Option<u16>,
 
-    /// Optional Cloudflare region policy (global, eu, us)
+    /// Optional edge region policy (global, eu, us)
     #[arg(long, value_enum)]
     pub region: Option<RegionPolicy>,
 
-    /// Optional Edge Container compute level (e.g. level-nano, level-core)
+    /// Optional container compute tier (level-spark, level-core, level-pulse)
     #[arg(long)]
     pub container_level: Option<String>,
 
@@ -182,8 +182,8 @@ pub struct CreateArgs {
 #[command(
     name = "weonc",
     version,
-    about = "Weond CLI — Manage deployments, projects, and logs from your terminal",
-    long_about = "Official Weond CLI for authenticating via Device Code Flow or Personal Access Tokens (WEOND_TOKEN / --token), linking local directories, listing projects, triggering or rolling back deployments, managing environment variables, custom domains, cron jobs, background workers, runtime settings, region policies, self-updating, and streaming build/runtime logs."
+    about = "Weond CLI: manage deployments, projects, and logs from your terminal",
+    long_about = "Official Weond CLI for deploying GitHub projects, opening temporary Weond Gate previews, managing workspaces, environment variables, custom domains, cron jobs, plugins, and runtime settings, and streaming build or runtime logs."
 )]
 pub struct Cli {
     /// Control plane API base URL (https:// required for remote hosts)
@@ -236,7 +236,7 @@ pub enum Command {
         command: ProjectsCommand,
     },
 
-    /// Link the current directory to a Weond project (.weond.json)
+    /// Link the current directory to a Weond project (.weond/project.json)
     Link {
         /// Project slug to link
         slug: String,
@@ -244,7 +244,7 @@ pub enum Command {
 
     /// Trigger a deployment for a project (uses linked project if slug is omitted)
     Deploy {
-        /// Project slug to deploy (defaults to linked project in .weond.json)
+        /// Project slug to deploy (defaults to linked project in .weond/project.json)
         slug: Option<String>,
 
         /// Git branch to deploy (defaults to the project's production branch)
@@ -252,14 +252,47 @@ pub enum Command {
         branch: Option<String>,
     },
 
-    /// Roll back or promote a completed deployment to production
+    /// Roll back to a previous deployment or promote a completed deployment to production
     Rollback {
-        /// Completed deployment ID to promote
-        deployment_id: String,
+        /// Optional completed deployment ID to promote (omit to roll back the latest faulty deployment)
+        deployment_id: Option<String>,
 
-        /// Project slug (defaults to linked project in .weond.json)
+        /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
         project: Option<String>,
+    },
+
+    /// Run a local development proxy with pulled environment variables and weond.json routing
+    Dev {
+        /// Project slug (defaults to linked project in .weond/project.json)
+        #[arg(short, long)]
+        project: Option<String>,
+
+        /// Target environment for pulled variables (development, preview, production)
+        #[arg(
+            short = 'e',
+            long = "environment",
+            visible_alias = "env",
+            value_enum,
+            default_value_t = EnvTarget::Development
+        )]
+        environment: EnvTarget,
+
+        /// Local loopback port to listen on (1..=65535)
+        #[arg(long, default_value_t = 3000, value_parser = clap::value_parser!(u16).range(1..=65535))]
+        port: u16,
+
+        /// Existing local loopback upstream server to proxy to (e.g. 127.0.0.1:5173)
+        #[arg(long, conflicts_with = "command")]
+        upstream: Option<String>,
+
+        /// Child command to launch on an ephemeral loopback port with injected env vars
+        #[arg(long, conflicts_with = "upstream")]
+        command: Option<String>,
+
+        /// Skip fetching remote environment variables and load .env.local only
+        #[arg(long, default_value_t = false)]
+        no_pull: bool,
     },
 
     /// Manage project environment variables
@@ -292,7 +325,7 @@ pub enum Command {
         command: SettingsCommand,
     },
 
-    /// View or update Cloudflare region pinning policy (global, eu, us)
+    /// View or update edge region policy (global, eu, us)
     Region {
         #[command(subcommand)]
         command: RegionCommand,
@@ -558,6 +591,26 @@ pub enum EnvCommand {
         #[arg(short = 'e', long = "env", value_enum)]
         env: Option<EnvTarget>,
     },
+    /// Download decrypted project environment variables to a local dotenv file
+    Pull {
+        /// Destination file path (defaults to .env.local)
+        file: Option<PathBuf>,
+        /// Project slug (defaults to linked project in .weond/project.json)
+        #[arg(short, long)]
+        project: Option<String>,
+        /// Target environment (production, preview, development)
+        #[arg(
+            short = 'e',
+            long = "environment",
+            visible_alias = "env",
+            value_enum,
+            default_value_t = EnvTarget::Development
+        )]
+        environment: EnvTarget,
+        /// Overwrite destination file if it already exists
+        #[arg(short, long, default_value_t = false)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -691,16 +744,16 @@ pub enum WorkersCommand {
 pub enum SettingsCommand {
     /// Show current runtime, build, and edge settings for a project
     Get {
-        /// Project slug (defaults to linked project in .weond.json)
+        /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
         project: Option<String>,
     },
     /// Update project runtime, container, and build settings
     Set {
-        /// Project slug (defaults to linked project in .weond.json)
+        /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
         project: Option<String>,
-        /// Edge Container compute level (level-nano, level-spark, level-core, level-pulse, level-surge, level-apex)
+        /// Container compute tier (level-spark, level-core, level-pulse)
         #[arg(long)]
         container_level: Option<String>,
         /// Listening port (1..=65535, or 0 for background_worker)
@@ -732,18 +785,18 @@ pub enum SettingsCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum RegionCommand {
-    /// Show current Cloudflare region policy for a project
+    /// Show current edge region policy for a project
     Get {
-        /// Project slug (defaults to linked project in .weond.json)
+        /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
         project: Option<String>,
     },
-    /// Set Cloudflare region policy for a project (global, eu, us)
+    /// Set edge region policy for a project (global, eu, us)
     Set {
         /// Target region policy
         #[arg(value_enum)]
         policy: RegionPolicy,
-        /// Project slug (defaults to linked project in .weond.json)
+        /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
         project: Option<String>,
     },
@@ -994,6 +1047,117 @@ mod tests {
                     project: Some(_),
                     ..
                 }
+            }
+        ));
+    }
+
+    #[test]
+    fn parses_env_pull_dev_and_optional_rollback() {
+        let pull_default = Cli::try_parse_from(["weonc", "env", "pull"]).unwrap();
+        assert!(matches!(
+            pull_default.command,
+            Command::Env {
+                command: EnvCommand::Pull {
+                    file: None,
+                    project: None,
+                    environment: EnvTarget::Development,
+                    yes: false,
+                }
+            }
+        ));
+
+        let pull_custom = Cli::try_parse_from([
+            "weonc",
+            "env",
+            "pull",
+            ".env.preview",
+            "-p",
+            "my-app",
+            "-e",
+            "preview",
+            "-y",
+        ])
+        .unwrap();
+        match pull_custom.command {
+            Command::Env {
+                command:
+                    EnvCommand::Pull {
+                        file,
+                        project,
+                        environment,
+                        yes,
+                    },
+            } => {
+                assert_eq!(file, Some(PathBuf::from(".env.preview")));
+                assert_eq!(project.as_deref(), Some("my-app"));
+                assert_eq!(environment, EnvTarget::Preview);
+                assert!(yes);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let dev_cmd = Cli::try_parse_from([
+            "weonc",
+            "dev",
+            "-p",
+            "my-app",
+            "-e",
+            "preview",
+            "--port",
+            "4000",
+            "--command",
+            "npm run dev",
+            "--no-pull",
+        ])
+        .unwrap();
+        match dev_cmd.command {
+            Command::Dev {
+                project,
+                environment,
+                port,
+                upstream,
+                command,
+                no_pull,
+            } => {
+                assert_eq!(project.as_deref(), Some("my-app"));
+                assert_eq!(environment, EnvTarget::Preview);
+                assert_eq!(port, 4000);
+                assert_eq!(upstream, None);
+                assert_eq!(command.as_deref(), Some("npm run dev"));
+                assert!(no_pull);
+            }
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let dev_conflict = Cli::try_parse_from([
+            "weonc",
+            "dev",
+            "--upstream",
+            "127.0.0.1:5173",
+            "--command",
+            "npm run dev",
+        ])
+        .unwrap_err();
+        assert_eq!(
+            dev_conflict.kind(),
+            clap::error::ErrorKind::ArgumentConflict
+        );
+
+        let rb_auto = Cli::try_parse_from(["weonc", "rollback", "-p", "my-app"]).unwrap();
+        assert!(matches!(
+            rb_auto.command,
+            Command::Rollback {
+                deployment_id: None,
+                project: Some(_),
+            }
+        ));
+
+        let rb_explicit = Cli::try_parse_from(["weonc", "rollback", "dep-99"]).unwrap();
+        assert!(matches!(
+            rb_explicit.command,
+            Command::Rollback {
+                deployment_id: Some(_),
+                project: None,
             }
         ));
     }
