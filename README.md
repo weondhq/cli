@@ -36,7 +36,7 @@ Verify installation:
 
 ```bash
 weonc --version
-# weonc 1.4.5
+# weonc 1.4.6
 ```
 
 ## Interactive Project Creation (`weonc create`)
@@ -152,6 +152,8 @@ weonc env pull .env.preview -p my-app -e preview --yes
 ```
 
 `weonc env pull` writes atomically with `0600` file permissions on Unix, escapes special characters (`\`, `"`, `\n`, `\r`, `$`), rejects symlink targets and `..` path traversal, and omits raw secret values from `--json` output.
+
+Pulling `development` and `preview` variables needs the Developer role; `production` needs Admin or Owner. Personal access tokens need the `env:read` scope, which `read` and `write` do not include.
 
 Run `weonc dev` to start a local HTTP and WebSocket proxy on `127.0.0.1:3000` (configurable with `--port`) that pulls environment variables, falls back to `.env.local` (or skips remote fetches with `--no-pull`), and applies routing rules from `weond.json` (`basePath`, `redirects`, `rewrites`, and `headers`). You can launch a child dev server on an ephemeral loopback port with `--command` or forward to an existing loopback server with `--upstream`:
 

@@ -379,15 +379,7 @@ fn parse_env_file(path: &std::path::Path) -> Result<BTreeMap<String, Zeroizing<S
             );
         };
         let key = super::validate_env_key(k)?;
-        let val = v.trim();
-        let unquoted = if (val.starts_with('"') && val.ends_with('"') && val.len() >= 2)
-            || (val.starts_with('\'') && val.ends_with('\'') && val.len() >= 2)
-        {
-            &val[1..val.len() - 1]
-        } else {
-            val
-        };
-        map.insert(key, Zeroizing::new(unquoted.to_string()));
+        map.insert(key, super::env::decode_dotenv_value(v));
     }
     Ok(map)
 }
@@ -1015,6 +1007,28 @@ mod tests {
         let parsed = parse_env_file(&valid_env).unwrap();
         assert_eq!(parsed.get("API_KEY").map(|s| s.as_str()), Some("val123"));
         assert_eq!(parsed.get("PORT").map(|s| s.as_str()), Some("8080"));
+    }
+
+    #[test]
+    fn env_file_written_by_env_pull_keeps_every_value() {
+        let stored: BTreeMap<String, Zeroizing<String>> = [
+            ("DOLLAR", "pa$$word"),
+            ("QUOTE", "a\"b'c"),
+            ("PEM", "-----BEGIN-----\nline\n-----END-----"),
+            ("SLASH", r"c:\new\table"),
+            ("HASH", "a #b"),
+            ("SPACES", "  padded  "),
+            ("EMPTY", ""),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), Zeroizing::new(v.to_string())))
+        .collect();
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".env.local");
+        let written = crate::commands::env::serialize_dotenv(&stored, Some("pulled"));
+        std::fs::write(&path, written.as_bytes()).unwrap();
+
+        assert_eq!(parse_env_file(&path).unwrap(), stored);
     }
 
     #[test]

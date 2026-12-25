@@ -511,6 +511,50 @@ pub(crate) fn serialize_dotenv(
     buf
 }
 
+/// Reads the value part of a dotenv line. It is the inverse of `format_dotenv_value`.
+pub(crate) fn decode_dotenv_value(raw_val: &str) -> Zeroizing<String> {
+    let val_trimmed = raw_val.trim_start();
+    let value = if let Some(after_open) = val_trimmed.strip_prefix('"') {
+        let mut decoded = String::new();
+        let mut chars = after_open.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '"' {
+                break;
+            }
+            if ch == '\\' {
+                match chars.next() {
+                    Some('n') => decoded.push('\n'),
+                    Some('r') => decoded.push('\r'),
+                    Some('t') => decoded.push('\t'),
+                    Some('\\') => decoded.push('\\'),
+                    Some('"') => decoded.push('"'),
+                    Some('$') => decoded.push('$'),
+                    Some(other) => {
+                        decoded.push('\\');
+                        decoded.push(other);
+                    }
+                    None => break,
+                }
+            } else {
+                decoded.push(ch);
+            }
+        }
+        decoded
+    } else if let Some(after_open) = val_trimmed.strip_prefix('\'') {
+        match after_open.split_once('\'') {
+            Some((inner, _)) => inner.to_string(),
+            None => after_open.to_string(),
+        }
+    } else {
+        let mut unquoted = val_trimmed.trim_end();
+        if let Some(idx) = unquoted.find(" #") {
+            unquoted = unquoted[..idx].trim_end();
+        }
+        unquoted.to_string()
+    };
+    Zeroizing::new(value)
+}
+
 pub(crate) fn parse_dotenv_str(raw: &str) -> BTreeMap<String, Zeroizing<String>> {
     let mut out = BTreeMap::new();
     for line in raw.lines() {
@@ -529,46 +573,7 @@ pub(crate) fn parse_dotenv_str(raw: &str) -> BTreeMap<String, Zeroizing<String>>
         if !is_valid_dotenv_key(key) {
             continue;
         }
-        let val_trimmed = raw_val.trim_start();
-        let parsed_val = if let Some(after_open) = val_trimmed.strip_prefix('"') {
-            let mut decoded = String::new();
-            let mut chars = after_open.chars();
-            while let Some(ch) = chars.next() {
-                if ch == '"' {
-                    break;
-                }
-                if ch == '\\' {
-                    match chars.next() {
-                        Some('n') => decoded.push('\n'),
-                        Some('r') => decoded.push('\r'),
-                        Some('t') => decoded.push('\t'),
-                        Some('\\') => decoded.push('\\'),
-                        Some('"') => decoded.push('"'),
-                        Some('$') => decoded.push('$'),
-                        Some(other) => {
-                            decoded.push('\\');
-                            decoded.push(other);
-                        }
-                        None => break,
-                    }
-                } else {
-                    decoded.push(ch);
-                }
-            }
-            decoded
-        } else if let Some(after_open) = val_trimmed.strip_prefix('\'') {
-            match after_open.split_once('\'') {
-                Some((inner, _)) => inner.to_string(),
-                None => after_open.to_string(),
-            }
-        } else {
-            let mut unquoted = val_trimmed.trim_end();
-            if let Some(idx) = unquoted.find(" #") {
-                unquoted = unquoted[..idx].trim_end();
-            }
-            unquoted.to_string()
-        };
-        out.insert(key.to_string(), Zeroizing::new(parsed_val));
+        out.insert(key.to_string(), decode_dotenv_value(raw_val));
     }
     out
 }
