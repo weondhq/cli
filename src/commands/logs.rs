@@ -331,7 +331,7 @@ fn build_terminal_empty_follow_payload(deployment_id: &str, status: &str) -> ser
 fn is_terminal_deployment_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "ready" | "failed" | "canceled" | "cancelled" | "error"
+        "ready" | "staged" | "failed" | "canceled" | "cancelled" | "error"
     )
 }
 
@@ -447,7 +447,7 @@ pub fn run(
     let body = read_bounded_body(resp)?;
 
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK {
         bail!("failed to load logs ({})", format_rest_error(status, &body));
@@ -684,7 +684,7 @@ fn run_runtime_logs(
         }
         let body = read_bounded_body(resp)?;
         if status == StatusCode::UNAUTHORIZED {
-            bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+            return Err(crate::http::sign_in_again());
         }
         if matches!(
             status,

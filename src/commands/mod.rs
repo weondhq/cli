@@ -1,4 +1,6 @@
+pub mod agents;
 pub mod analytics;
+pub mod api;
 pub mod connect;
 pub mod create;
 pub mod crons;
@@ -11,6 +13,7 @@ pub mod env_groups;
 pub mod gate;
 pub mod link;
 pub mod logs;
+pub mod open;
 pub mod plugins;
 pub mod projects;
 pub mod region;
@@ -119,7 +122,7 @@ pub fn fetch_all_projects(ctx: &Context, access_token: &str) -> Result<Vec<Resol
     );
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK {
         bail!(
@@ -181,7 +184,7 @@ pub fn resolve_project(
     }
 
     let linked = link::load_linked_target()?
-        .context("no project specified; pass a slug or run 'weonc link <slug>' first")?;
+        .context("no project specified; pass a slug or run 'wec link <slug>' first")?;
     if let Some(id) = linked
         .project_id
         .as_deref()
@@ -192,7 +195,7 @@ pub fn resolve_project(
             return Ok(project);
         }
         bail!(
-            "linked project '{}' (slug '{}') was not found; it may have been deleted. Run 'weonc link <slug>' to update the link",
+            "linked project '{}' (slug '{}') was not found; it may have been deleted. Run 'wec link <slug>' to update the link",
             sanitize_terminal_text(id),
             sanitize_terminal_text(&linked.project_slug)
         );

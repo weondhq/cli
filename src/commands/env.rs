@@ -394,7 +394,7 @@ pub(crate) fn fetch_project_env_vars(
     );
     let body = Zeroizing::new(read_bounded_body(resp)?);
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK {
         bail!(
@@ -770,7 +770,7 @@ pub fn run_pull(
     let count = vars.len();
 
     let header = format!(
-        "Pulled by weonc for '{}' ({})",
+        "Pulled by wec for '{}' ({})",
         project.slug,
         environment.as_str()
     );

@@ -108,7 +108,11 @@ pub fn resolve_token_from(
         Some(p) => load_token_from(p),
         None => load_token(),
     }
-    .context("not authenticated; run 'weonc connect' or set WEOND_TOKEN / --token")?;
+    .map_err(|_| {
+        crate::http::SignInNeeded(
+            "not authenticated; run 'wec connect' or set WEOND_TOKEN / --token",
+        )
+    })?;
 
     Ok(ResolvedAuth {
         access_token: Zeroizing::new(stored.access_token.clone()),

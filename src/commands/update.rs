@@ -34,7 +34,8 @@ struct ReleaseAsset {
 
 pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
     let current_version = env!("CARGO_PKG_VERSION");
-    let release_url = std::env::var("WEONC_UPDATE_URL")
+    let release_url = std::env::var("WEC_UPDATE_URL")
+        .or_else(|_| std::env::var("WEONC_UPDATE_URL"))
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
@@ -74,7 +75,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
             }));
         }
         println!(
-            "Installed weonc v{current_version} is newer than the latest release v{}. Refusing to downgrade.",
+            "Installed wec v{current_version} is newer than the latest release v{}. Refusing to downgrade.",
             sanitize_terminal_text(latest_version)
         );
         return Ok(());
@@ -92,15 +93,15 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
         }
         if update_available {
             println!(
-                "A new version of weonc is available: v{current_version} -> v{}",
+                "A new version of wec is available: v{current_version} -> v{}",
                 sanitize_terminal_text(latest_version)
             );
             if !release.html_url.is_empty() {
                 println!("  Release: {}", sanitize_terminal_text(&release.html_url));
             }
-            println!("Run 'weonc update' to install the latest release.");
+            println!("Run 'wec update' to install the latest release.");
         } else {
-            println!("weonc is already up to date (v{current_version}).");
+            println!("wec is already up to date (v{current_version}).");
         }
         return Ok(());
     }
@@ -118,10 +119,10 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
 
     if !ctx.json {
         if same_version {
-            println!("Reinstalling weonc v{current_version} ({archive_name})...");
+            println!("Reinstalling wec v{current_version} ({archive_name})...");
         } else {
             println!(
-                "Updating weonc from v{current_version} to v{} ({archive_name})...",
+                "Updating wec from v{current_version} to v{} ({archive_name})...",
                 sanitize_terminal_text(latest_version)
             );
         }
@@ -167,7 +168,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
     let checksum_verified = true;
     verbose_log(ctx.verbose, &format!("Verified SHA-256: {actual_hex}"));
 
-    let current_exe = std::env::current_exe().context("failed to locate current weonc binary")?;
+    let current_exe = std::env::current_exe().context("failed to locate current wec binary")?;
     let exe_dir = current_exe
         .parent()
         .context("failed to determine current binary directory")?;
@@ -178,7 +179,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
         fs::write(&archive_path, &archive_bytes).context("failed to write release archive")?;
         extract_archive(&archive_path, &stage_dir)?;
 
-        let bin_name = if cfg!(windows) { "weonc.exe" } else { "weonc" };
+        let bin_name = if cfg!(windows) { "wec.exe" } else { "wec" };
         let extracted_bin = stage_dir.join(bin_name);
         let extracted_meta = fs::symlink_metadata(&extracted_bin).with_context(|| {
             format!("release archive '{archive_name}' did not contain '{bin_name}'")
@@ -197,6 +198,7 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
         }
 
         replace_executable(&extracted_bin, &current_exe)?;
+        refresh_other_name(&current_exe);
         Ok(current_exe.clone())
     })();
 
@@ -218,11 +220,28 @@ pub fn run(ctx: &Context, check_only: bool, force: bool) -> Result<()> {
         println!("Checksum verified (SHA-256).");
     }
     println!(
-        "Successfully updated weonc to v{} ({}).",
+        "Successfully updated wec to v{} ({}).",
         sanitize_terminal_text(latest_version),
         sanitize_terminal_text(&installed_path.to_string_lossy())
     );
     Ok(())
+}
+
+/// Until 2.0 the command was called `weonc`. When both names are installed they get the same version.
+/// The update itself is done at this point, so a failure here is not an error.
+fn refresh_other_name(updated: &Path) {
+    let other = match updated.file_stem().and_then(|s| s.to_str()) {
+        Some("wec") => "weonc",
+        Some("weonc") => "wec",
+        _ => return,
+    };
+    let mut other = updated.with_file_name(other);
+    if cfg!(windows) {
+        other.set_extension("exe");
+    }
+    if fs::symlink_metadata(&other).is_ok_and(|m| m.is_file()) {
+        let _ = fs::copy(updated, &other);
+    }
 }
 
 fn target_archive_name() -> Result<String> {
@@ -237,13 +256,13 @@ fn target_archive_name() -> Result<String> {
         "windows" => ("pc-windows-msvc", "zip"),
         other => bail!("unsupported operating system for self-update: {other}"),
     };
-    Ok(format!("weonc-{arch}-{os_part}.{ext}"))
+    Ok(format!("wec-{arch}-{os_part}.{ext}"))
 }
 
 #[cfg(any(test, debug_assertions))]
 fn allow_insecure_test_loopback() -> bool {
     cfg!(test)
-        || std::env::var("WEONC_ALLOW_INSECURE_TEST_UPDATE")
+        || std::env::var("WEC_ALLOW_INSECURE_TEST_UPDATE")
             .map(|v| v.trim() == "1")
             .unwrap_or(false)
 }
@@ -359,7 +378,7 @@ fn create_staging_dir(parent: &Path) -> Result<PathBuf> {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let dir = parent.join(format!(".weonc-update-{}-{nanos}", std::process::id()));
+    let dir = parent.join(format!(".wec-update-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&dir)
         .with_context(|| format!("failed to create staging directory {}", dir.display()))?;
     #[cfg(unix)]
@@ -452,13 +471,13 @@ fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<()> {
     #[cfg(windows)]
     {
         let status = Command::new("powershell")
-            .env("WEONC_ARCHIVE_PATH", archive_path)
-            .env("WEONC_DEST_DIR", dest_dir)
+            .env("WEC_ARCHIVE_PATH", archive_path)
+            .env("WEC_DEST_DIR", dest_dir)
             .args([
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [System.IO.Compression.ZipFile]::OpenRead($env:WEONC_ARCHIVE_PATH); try { foreach ($e in $zip.Entries) { if ($e.FullName -match '(^|[\\\\/])\\.\\.([\\\\/]|$)' -or [System.IO.Path]::IsPathRooted($e.FullName)) { throw \"Unsafe zip entry: $($e.FullName)\" } } } finally { $zip.Dispose() }; Expand-Archive -LiteralPath $env:WEONC_ARCHIVE_PATH -DestinationPath $env:WEONC_DEST_DIR -Force",
+                "Add-Type -AssemblyName System.IO.Compression.FileSystem; $zip = [System.IO.Compression.ZipFile]::OpenRead($env:WEC_ARCHIVE_PATH); try { foreach ($e in $zip.Entries) { if ($e.FullName -match '(^|[\\\\/])\\.\\.([\\\\/]|$)' -or [System.IO.Path]::IsPathRooted($e.FullName)) { throw \"Unsafe zip entry: $($e.FullName)\" } } } finally { $zip.Dispose() }; Expand-Archive -LiteralPath $env:WEC_ARCHIVE_PATH -DestinationPath $env:WEC_DEST_DIR -Force",
             ])
             .status()
             .context("failed to invoke PowerShell Expand-Archive")?;
@@ -493,17 +512,17 @@ fn replace_executable(new_bin: &Path, target_exe: &Path) -> Result<()> {
         let backup = target_exe.with_extension("exe.old");
         let _ = fs::remove_file(&backup);
         fs::rename(target_exe, &backup)
-            .context("failed to move current weonc.exe aside during update")?;
+            .context("failed to move current wec.exe aside during update")?;
         if let Err(install_err) = fs::rename(new_bin, target_exe) {
             match restore_windows_executable(&backup, target_exe) {
                 Ok(()) => {
                     return Err(install_err).context(
-                        "failed to install updated weonc.exe; the previous binary was restored",
+                        "failed to install updated wec.exe; the previous binary was restored",
                     );
                 }
                 Err(restore_err) => {
                     bail!(
-                        "failed to install updated weonc.exe ({install_err}); restoring the previous binary also failed ({restore_err}). The previous executable is still at '{}'",
+                        "failed to install updated wec.exe ({install_err}); restoring the previous binary also failed ({restore_err}). The previous executable is still at '{}'",
                         backup.display()
                     );
                 }
@@ -784,26 +803,25 @@ mod tests {
 
     #[test]
     fn parses_checksums_txt_and_validates_trusted_urls() {
-        let sample = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  weonc-x86_64-unknown-linux-gnu.tar.gz\n";
+        let sample = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  wec-x86_64-unknown-linux-gnu.tar.gz\n";
         assert_eq!(
-            parse_expected_checksum(sample, "weonc-x86_64-unknown-linux-gnu.tar.gz").as_deref(),
+            parse_expected_checksum(sample, "wec-x86_64-unknown-linux-gnu.tar.gz").as_deref(),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
         );
         assert!(validate_update_url(DEFAULT_RELEASE_API_URL).is_ok());
         assert!(validate_update_url("http://127.0.0.1:9999/release").is_ok());
-        assert!(validate_update_url("https://objects.githubusercontent.com/weonc.tar.gz").is_err());
+        assert!(validate_update_url("https://objects.githubusercontent.com/wec.tar.gz").is_err());
         assert!(
-            validate_asset_download_url("https://objects.githubusercontent.com/weonc.tar.gz")
-                .is_ok()
+            validate_asset_download_url("https://objects.githubusercontent.com/wec.tar.gz").is_ok()
         );
-        assert!(validate_update_url("https://evil.example.com/weonc.tar.gz").is_err());
+        assert!(validate_update_url("https://evil.example.com/wec.tar.gz").is_err());
         assert!(validate_update_url("http://github.com/weondhq/cli").is_err());
     }
 
     #[test]
     fn normalizes_dot_slash_and_binary_prefixes_in_checksums() {
         let hash = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
-        let name = "weonc-x86_64-unknown-linux-gnu.tar.gz";
+        let name = "wec-x86_64-unknown-linux-gnu.tar.gz";
 
         assert_eq!(
             parse_expected_checksum(&format!("{hash}  ./{name}\n"), name).as_deref(),
@@ -822,11 +840,11 @@ mod tests {
     #[cfg(not(windows))]
     #[test]
     fn rejects_nul_bytes_and_traversal_in_tar_entries() {
-        assert!(validate_tar_entry_list("weonc\n").is_ok());
-        assert!(validate_tar_entry_list("./weonc\n").is_ok());
-        assert!(validate_tar_entry_list("weonc\0evil\n").is_err());
-        assert!(validate_tar_entry_list("../weonc\n").is_err());
-        assert!(validate_tar_entry_list("/usr/bin/weonc\n").is_err());
+        assert!(validate_tar_entry_list("wec\n").is_ok());
+        assert!(validate_tar_entry_list("./wec\n").is_ok());
+        assert!(validate_tar_entry_list("wec\0evil\n").is_err());
+        assert!(validate_tar_entry_list("../wec\n").is_err());
+        assert!(validate_tar_entry_list("/usr/bin/wec\n").is_err());
     }
 
     #[test]

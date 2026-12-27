@@ -30,7 +30,7 @@ fn fetch_optional_billing_json(
     );
     let body = read_bounded_body(resp)?;
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status == StatusCode::SERVICE_UNAVAILABLE {
         return Ok(Value::Null);

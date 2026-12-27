@@ -57,7 +57,7 @@ pub fn run_list(ctx: &Context) -> Result<()> {
     let body = read_bounded_body(resp)?;
 
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK {
         bail!(
@@ -74,7 +74,7 @@ pub fn run_list(ctx: &Context) -> Result<()> {
     }
 
     if envelope.data.projects.is_empty() {
-        println!("No projects yet. Run `weonc create` or create one from the web dashboard.");
+        println!("No projects yet. Run `wec create` or create one from the web dashboard.");
         return Ok(());
     }
 
@@ -102,43 +102,8 @@ pub fn run_list(ctx: &Context) -> Result<()> {
         .collect();
 
     let headers = ["ID", "NAME", "SLUG", "REPO", "STATUS", "PREVIEW"];
-    let mut widths = headers.map(str::len);
-    for row in &rows {
-        for (i, cell) in row.iter().enumerate() {
-            widths[i] = widths[i].max(cell.chars().count());
-        }
-    }
-
-    println!(
-        "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}",
-        headers[0],
-        headers[1],
-        headers[2],
-        headers[3],
-        headers[4],
-        headers[5],
-        w0 = widths[0],
-        w1 = widths[1],
-        w2 = widths[2],
-        w3 = widths[3],
-        w4 = widths[4],
-    );
-    for row in &rows {
-        println!(
-            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}",
-            row[0],
-            row[1],
-            row[2],
-            row[3],
-            row[4],
-            row[5],
-            w0 = widths[0],
-            w1 = widths[1],
-            w2 = widths[2],
-            w3 = widths[3],
-            w4 = widths[4],
-        );
-    }
+    let rows: Vec<Vec<String>> = rows.into_iter().map(Vec::from).collect();
+    crate::ui::table(&headers, &rows);
 
     Ok(())
 }

@@ -1,14 +1,17 @@
 #![forbid(unsafe_code)]
 
+mod catalog;
 mod cli;
 mod commands;
 mod config;
 mod http;
+mod overview;
 mod sanitize;
 mod tui;
+mod ui;
 
 use anyhow::Result;
-use clap::{CommandFactory, FromArgMatches, parser::ValueSource};
+use clap::{FromArgMatches, parser::ValueSource};
 use cli::{
     Cli, Command, CronsCommand, DomainsCommand, EnvCommand, EnvGroupsCommand, GateCommand,
     PluginsCommand, ProjectsCommand, RegionCommand, SettingsCommand, WorkersCommand,
@@ -16,10 +19,42 @@ use cli::{
 };
 use config::TokenSource;
 
+/// `wec logs app | head` closes our output early. That is a normal end, not a crash.
+fn exit_quietly_on_closed_pipe() {
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let message = info.payload().downcast_ref::<String>();
+        if message.is_some_and(|text| text.contains("Broken pipe")) {
+            std::process::exit(0);
+        }
+        report(info);
+    }));
+}
+
+/// Exit codes: 0 done, 1 failed, 2 wrong usage, 3 sign in needed.
 fn main() {
+    exit_quietly_on_closed_pipe();
+    overview::greet_old_name();
     if let Err(err) = run() {
-        eprintln!("Error: {err:#}");
-        std::process::exit(1);
+        let sign_in = err.chain().any(|e| e.is::<http::SignInNeeded>());
+        if std::env::args().any(|a| a == "--json") {
+            let code = err.downcast_ref::<http::ApiFailure>().map_or(
+                if sign_in {
+                    "sign_in_required"
+                } else {
+                    "failed"
+                },
+                |f| f.code.as_str(),
+            );
+            eprintln!(
+                "{}",
+                serde_json::json!({ "error": { "code": code, "message": format!("{err:#}") } })
+            );
+        } else {
+            let word = ui::paint_if(ui::color_on_stderr(), ui::Tone::Bad, "Error:");
+            eprintln!("{word} {err:#}");
+        }
+        std::process::exit(if sign_in { 3 } else { 1 });
     }
 }
 
@@ -31,7 +66,7 @@ fn resolve_token_source_hint(
         Some(ValueSource::CommandLine) => {
             if warn_cli_flag {
                 eprintln!(
-                    "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'weonc connect --token-stdin'."
+                    "Warning: passing --token on the command line may expose your token in the process list or shell history; prefer WEOND_TOKEN or 'wec connect --token-stdin'."
                 );
             }
             Some(TokenSource::CliFlag)
@@ -42,17 +77,19 @@ fn resolve_token_source_hint(
 }
 
 fn run() -> Result<()> {
-    let matches = Cli::command().get_matches();
-    let token_source_hint = resolve_token_source_hint(&matches, true);
-    let args = Cli::from_arg_matches(&matches)?;
-    let api_base = http::validate_api_base_url(&args.api)?;
+    let matches = overview::command().get_matches();
+    let text = |name: &str| matches.get_one::<String>(name).cloned();
     let ctx = commands::Context {
-        api_base,
-        json: args.json,
-        verbose: args.verbose,
-        token_override: args.token,
-        token_source_hint,
+        api_base: http::validate_api_base_url(&text("api").unwrap_or_default())?,
+        json: matches.get_flag("json"),
+        verbose: matches.get_flag("verbose"),
+        token_override: matches.get_one("token").cloned(),
+        token_source_hint: resolve_token_source_hint(&matches, true),
     };
+    if let Some((operation, own)) = catalog::find(&matches) {
+        return catalog::run(&ctx, operation, own);
+    }
+    let args = Cli::from_arg_matches(&matches)?;
 
     match args.command {
         Command::Connect { token_stdin } => commands::connect::run(&ctx, token_stdin),
@@ -72,8 +109,8 @@ fn run() -> Result<()> {
             }
         },
         Command::Link { slug } => commands::link::run(&ctx, &slug),
-        Command::Deploy { slug, branch } => {
-            commands::deploy::run(&ctx, slug.as_deref(), branch.as_deref())
+        Command::Deploy { slug, branch, wait } => {
+            commands::deploy::run(&ctx, slug.as_deref(), branch.as_deref(), wait)
         }
         Command::Rollback {
             deployment_id,
@@ -309,10 +346,22 @@ fn run() -> Result<()> {
                     commands::gate::run_open(&ctx, &t, host.as_deref(), workspace.as_deref(), ttl)
                 }
                 None => anyhow::bail!(
-                    "specify a local target (e.g. 'weonc gate localhost:5173' or 'weonc gate 3000') or a subcommand ('list', 'usage', 'close')"
+                    "specify a local target (e.g. 'wec gate localhost:5173' or 'wec gate 3000') or a subcommand ('list', 'usage', 'close')"
                 ),
             },
         },
+        Command::Api { method, path, data } => {
+            commands::api::run(&ctx, &method, &path, data.as_deref())
+        }
+        Command::Open { project, dashboard } => {
+            commands::open::run(&ctx, project.as_deref(), dashboard)
+        }
+        Command::Mcp { client } => commands::agents::run_mcp(&ctx, client.as_deref()),
+        Command::Commands => overview::list_commands(&ctx),
+        Command::Completions { shell } => {
+            overview::completions(shell);
+            Ok(())
+        }
         Command::Update { check, force } => commands::update::run(&ctx, check, force),
         Command::Disconnect => commands::disconnect::run(&ctx),
     }
@@ -321,11 +370,12 @@ fn run() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn resolves_token_source_hint_from_cli_and_default() {
         let cli_matches = Cli::command()
-            .try_get_matches_from(["weonc", "--token", "pat_123", "whoami"])
+            .try_get_matches_from(["wec", "--token", "pat_123", "whoami"])
             .unwrap();
         assert_eq!(
             resolve_token_source_hint(&cli_matches, false),
@@ -336,7 +386,7 @@ mod tests {
 
         let no_tok_matches = Cli::command()
             .no_binary_name(false)
-            .try_get_matches_from(["weonc", "whoami"])
+            .try_get_matches_from(["wec", "whoami"])
             .unwrap();
         if no_tok_matches.value_source("token").is_none() {
             assert_eq!(resolve_token_source_hint(&no_tok_matches, false), None);

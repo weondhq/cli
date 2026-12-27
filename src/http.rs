@@ -7,7 +7,7 @@ use url::Url;
 
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB
 pub const MAX_REST_ERROR_CHARS: usize = 512;
-pub const USER_AGENT: &str = concat!("weonc/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("wec/", env!("CARGO_PKG_VERSION"));
 
 fn is_loopback_host(host: &str) -> bool {
     matches!(host, "localhost" | "127.0.0.1" | "::1" | "[::1]")
@@ -27,6 +27,99 @@ fn same_origin(a: &reqwest::Url, b: &reqwest::Url) -> bool {
         && a_host.is_some()
         && a_host == b_host
         && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// The command needs a signed in account. The process ends with exit code 3.
+#[derive(Debug)]
+pub struct SignInNeeded(pub &'static str);
+
+impl std::fmt::Display for SignInNeeded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for SignInNeeded {}
+
+pub fn sign_in_again() -> anyhow::Error {
+    SignInNeeded("session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN")
+        .into()
+}
+
+/// An error the API answered with. The code is stable and meant for programs.
+#[derive(Debug)]
+pub struct ApiFailure {
+    pub code: String,
+    pub message: String,
+}
+
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ApiFailure {}
+
+fn api_failure(error: &serde_json::Value, message: &str) -> anyhow::Error {
+    let code = error
+        .get("code")
+        .or_else(|| error.get("extensions").and_then(|e| e.get("code")))
+        .and_then(|c| c.as_str())
+        .unwrap_or("request_failed");
+    ApiFailure {
+        code: crate::sanitize::sanitize_terminal_text(code),
+        message: crate::sanitize::sanitize_terminal_text(message),
+    }
+    .into()
+}
+
+/// Calls a REST route and returns its JSON answer. An answer without JSON becomes `{"ok": true}`.
+pub fn rest_request(
+    api_base: &str,
+    bearer: &str,
+    verbose: bool,
+    method: &str,
+    path: &str,
+    query: &[(String, String)],
+    body: Option<&serde_json::Value>,
+) -> Result<serde_json::Value> {
+    let mut url = Url::parse(&format!("{api_base}{path}")).context("invalid request address")?;
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    let shown = format!("{method} {}{}", api_base, url.path());
+    verbose_log(verbose, &shown);
+    let method = reqwest::Method::from_bytes(method.as_bytes()).context("invalid HTTP method")?;
+    let mut request = build_client(Duration::from_secs(60))?
+        .request(method, url)
+        .bearer_auth(bearer);
+    if let Some(body) = body {
+        request = request.json(body);
+    }
+    let resp = request
+        .send()
+        .context("failed to contact control plane API")?;
+    let status = resp.status();
+    verbose_log(verbose, &format!("{shown} -> HTTP {}", status.as_u16()));
+    let raw = read_bounded_body(resp)?;
+    let parsed: Option<serde_json::Value> = serde_json::from_slice(&raw).ok();
+    if status.is_success() {
+        return Ok(parsed.unwrap_or_else(|| serde_json::json!({ "ok": true })));
+    }
+    let message = extract_rest_error_message(&raw);
+    let error = parsed.as_ref().and_then(|p| p.get("error"));
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        let code = error.and_then(|e| e.get("code")).and_then(|c| c.as_str());
+        if code.is_none_or(|c| c == "unauthorized") {
+            return Err(sign_in_again());
+        }
+    }
+    let message = message.unwrap_or_else(|| format_rest_error(status, &raw));
+    Err(api_failure(
+        error.unwrap_or(&serde_json::Value::Null),
+        &message,
+    ))
 }
 
 /// Validates the control plane API base URL.
@@ -306,7 +399,7 @@ pub fn graphql_request(
                 );
             }
         }
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
 
     let parsed: serde_json::Value = serde_json::from_slice(&body)
@@ -319,7 +412,7 @@ pub fn graphql_request(
         .and_then(|first| first.get("message"))
         .and_then(|m| m.as_str())
     {
-        bail!("{}", crate::sanitize::sanitize_terminal_text(err_msg));
+        return Err(api_failure(&parsed["errors"][0], err_msg));
     }
 
     if let Some(err_msg) = parsed
@@ -327,7 +420,7 @@ pub fn graphql_request(
         .and_then(|e| e.get("message"))
         .and_then(|m| m.as_str())
     {
-        bail!("{}", crate::sanitize::sanitize_terminal_text(err_msg));
+        return Err(api_failure(&parsed["error"], err_msg));
     }
 
     if !status.is_success() {

@@ -220,7 +220,7 @@ fn print_connection_info(verification_url: &str, user_code: &str, expires_in: u6
     println!("\n  Code expires in {} minutes", (expires_in / 60).max(1));
 }
 
-fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
+pub(crate) fn open_browser(raw_url: &str, api_base: &str, verbose: bool) {
     let trimmed_url = raw_url.trim();
     if !is_safe_browser_url(raw_url, api_base) {
         if verbose {
@@ -275,7 +275,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
     loop {
         thread::sleep(interval);
         if Instant::now() >= deadline {
-            bail!("verification code expired; run 'weonc connect' again");
+            bail!("verification code expired; run 'wec connect' again");
         }
 
         let payload = serde_json::json!({
@@ -307,7 +307,7 @@ fn poll_for_token(ctx: &Context, device: &DeviceCodeResponse) -> Result<StoredTo
                     continue;
                 }
                 "expired_token" => {
-                    bail!("verification code expired; run 'weonc connect' again");
+                    bail!("verification code expired; run 'wec connect' again");
                 }
                 other => {
                     bail!("authorization failed: {}", sanitize_terminal_text(other));

@@ -1,0 +1,1741 @@
+{
+  "version": "2.0.0",
+  "groups": {
+    "projects": "Projects",
+    "deployments": "List, inspect, promote and cancel deployments",
+    "releases": "Scheduled releases and automatic rollback",
+    "canary": "Send a release to part of your visitors first",
+    "hooks": "Addresses that start a deployment",
+    "config": "Live Config: values your code reads without a new deployment",
+    "env": "Environment variables",
+    "env-groups": "Shared environment variable groups",
+    "crons": "Cron jobs",
+    "settings": "Project settings",
+    "firewall": "Block addresses, countries and bots",
+    "cache": "Clear pages from the CDN cache",
+    "drafts": "Draft mode for content editors",
+    "analytics": "Visitors, speed and security of a project",
+    "alerts": "Alert rules and sent alerts",
+    "webhooks": "Send events to your own address",
+    "drains": "Send logs to your own service",
+    "plugins": "Connected services such as databases",
+    "workspaces": "Workspaces",
+    "members": "Members, roles and invitations",
+    "tokens": "Access tokens for CI and other tools",
+    "billing": "Plan, prepaid credit, spending limit and invoices",
+    "notifications": "Your notifications",
+    "security": "Sign-in rules, single sign-on, SCIM and audit log",
+    "repos": "Your Git repositories",
+    "templates": "Starter templates",
+    "regions": "Regions you can deploy to"
+  },
+  "operations": [
+    {
+      "id": "projects get",
+      "about": "Show one project with its settings, domains and latest deployments.",
+      "kind": "read",
+      "request": {"graphql": "WorkspaceCatalog"},
+      "params": [
+        {"name": "project", "type": "project", "in": "none", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "catalog.projects[project]",
+      "workspaceOf": "project"
+    },
+    {
+      "id": "projects rename",
+      "about": "Change the weond.app subdomain of a project.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/subdomain"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "New subdomain, without .weond.app."}
+      ]
+    },
+    {
+      "id": "projects check-name",
+      "about": "Check whether a weond.app subdomain is free.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/slug-check"},
+      "params": [
+        {"name": "name", "type": "string", "in": "query", "required": true, "positional": true, "about": "Subdomain to check."}
+      ]
+    },
+    {
+      "id": "projects transfer",
+      "about": "Move a project to another workspace. You need to be an admin or owner of both.",
+      "kind": "delete",
+      "request": {"method": "POST", "path": "/api/projects/{id}/transfer"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "to", "type": "string", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace id to move the project to."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "projects uptime",
+      "about": "Show the uptime history of a project.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/uptime"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "days", "type": "integer", "in": "query", "about": "Number of days, up to 90."}
+      ]
+    },
+    {
+      "id": "projects waiting-builds",
+      "about": "List pushes that wait for a free build slot.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/pending-builds"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "builds",
+      "columns": ["branch", "environment", "commitSha", "commitMessage", "createdAt", "error"]
+    },
+    {
+      "id": "projects sync-git",
+      "about": "Repair the Git webhook that starts deployments.",
+      "kind": "change",
+      "request": {"graphql": "SyncWebhook"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "syncProjectWebhook"
+    },
+    {
+      "id": "projects bypass-token",
+      "about": "Create a new token that lets test tools through preview protection. The old token stops working.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/protection-bypass"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "projects revoke-bypass-token",
+      "about": "Remove the preview protection bypass token.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/protection-bypass"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "deployments list",
+      "about": "List the latest deployments of a project.",
+      "kind": "read",
+      "request": {"graphql": "WorkspaceCatalog"},
+      "params": [
+        {"name": "project", "type": "project", "in": "none", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "catalog.projects[project].deployments",
+      "columns": ["id", "status", "environment", "gitRef", "commitMessage", "createdAt"],
+      "workspaceOf": "project"
+    },
+    {
+      "id": "deployments get",
+      "about": "Show what a deployment built: routes, functions, files and sizes.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/deployments/{id}/summary"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."}
+      ],
+      "answer": "summary"
+    },
+    {
+      "id": "deployments redeploy",
+      "about": "Build a deployment again from the same commit.",
+      "kind": "change",
+      "request": {"graphql": "RedeployDeployment"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Deployment id."},
+        {"name": "noCache", "type": "boolean", "in": "body", "about": "Build without the build cache."}
+      ],
+      "answer": "redeployDeployment"
+    },
+    {
+      "id": "deployments cancel",
+      "about": "Stop a deployment that is waiting or building.",
+      "kind": "delete",
+      "request": {"graphql": "StopDeployment"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Deployment id."}
+      ],
+      "answer": "stopDeployment"
+    },
+    {
+      "id": "deployments promote",
+      "about": "Make a finished deployment the production release.",
+      "kind": "delete",
+      "request": {"method": "POST", "path": "/api/deployments/{id}/promote"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."}
+      ]
+    },
+    {
+      "id": "deployments checks",
+      "about": "List the checks of a deployment.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/deployments/{id}/checks"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."}
+      ],
+      "answer": "checks",
+      "columns": ["name", "status", "conclusion", "detailsUrl", "updatedAt"]
+    },
+    {
+      "id": "deployments report-check",
+      "about": "Report the result of an external check, for example an end-to-end test run.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/deployments/{id}/checks"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "about": "Check name."},
+        {"name": "status", "type": "string", "in": "body", "required": true, "enum": ["pending", "running", "passed", "failed"], "about": "Result of the check."},
+        {"name": "detailsUrl", "type": "string", "in": "body", "about": "Link to the full report."},
+        {"name": "outputSummary", "type": "string", "in": "body", "about": "Short text about the result."}
+      ],
+      "answer": "check"
+    },
+    {
+      "id": "deployments files",
+      "about": "List the source files of a deployment.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/deployments/{id}/source"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."}
+      ]
+    },
+    {
+      "id": "deployments file",
+      "about": "Show one source file of a deployment.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/deployments/{id}/source/file"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."},
+        {"name": "path", "type": "string", "in": "query", "required": true, "positional": true, "about": "File path in the repository."}
+      ],
+      "raw": "content"
+    },
+    {
+      "id": "deployments open-graph",
+      "about": "Show the title, description and share image of a page.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/deployments/{id}/open-graph"},
+      "params": [
+        {"name": "deployment", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Deployment id."},
+        {"name": "path", "type": "string", "in": "query", "about": "Page path, for example /pricing."}
+      ],
+      "answer": "tags",
+      "columns": ["name", "value"]
+    },
+    {
+      "id": "releases list",
+      "about": "List scheduled releases.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/scheduled-releases"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "releases",
+      "columns": ["id", "status", "branch", "deploymentId", "releaseAt", "error"]
+    },
+    {
+      "id": "releases schedule",
+      "about": "Release a staged deployment, or the production branch, at a set time.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/scheduled-releases"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "at", "type": "time", "in": "body", "key": "releaseAt", "required": true, "about": "Time in RFC 3339 format, for example 2027-01-15T09:00:00Z."},
+        {"name": "deployment", "type": "string", "in": "body", "key": "deploymentId", "about": "Finished deployment to release. Leave it out to build the production branch at that time."}
+      ],
+      "answer": "release"
+    },
+    {
+      "id": "releases cancel",
+      "about": "Cancel a scheduled release.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/scheduled-releases/{releaseId}"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "release", "type": "string", "in": "path", "key": "releaseId", "required": true, "positional": true, "about": "Scheduled release id."}
+      ]
+    },
+    {
+      "id": "releases auto-rollback",
+      "about": "Show the automatic rollback setting.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/auto-rollback"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "releases set-auto-rollback",
+      "about": "Turn automatic rollback on or off.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/projects/{id}/auto-rollback"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "required": true, "about": "Whether a release with too many errors is rolled back."},
+        {"name": "percent", "type": "integer", "in": "body", "required": true, "about": "Share of failed requests that starts a rollback."}
+      ]
+    },
+    {
+      "id": "canary set",
+      "about": "Send part of the production traffic to a new deployment.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/canary"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "default": true, "about": "Whether the gradual release runs."},
+        {"name": "stable", "type": "string", "in": "body", "key": "stableDeploymentId", "about": "Deployment id that is live now."},
+        {"name": "canary", "type": "string", "in": "body", "key": "canaryDeploymentId", "about": "Deployment id that receives part of the traffic."},
+        {"name": "weight", "type": "integer", "in": "body", "key": "weightPercent", "about": "Percent of traffic for the new deployment."},
+        {"name": "steps", "type": "integers", "in": "body", "about": "Percent steps, for example 10,25,50,100."},
+        {"name": "autoRollback", "type": "boolean", "in": "body", "about": "Go back when the error rate is too high."},
+        {"name": "errorRate", "type": "number", "in": "body", "key": "errorRateThresholdPercent", "about": "Error rate in percent that stops the release."},
+        {"name": "minRequests", "type": "integer", "in": "body", "about": "Requests to see before the error rate counts."}
+      ]
+    },
+    {
+      "id": "canary abort",
+      "about": "Stop the gradual release and send all traffic to the live deployment.",
+      "kind": "delete",
+      "request": {"method": "POST", "path": "/api/projects/{id}/canary/abort"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "hooks list",
+      "about": "List deploy hooks.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/deploy-hooks"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "hooks",
+      "columns": ["id", "name", "branch", "tokenPrefix", "lastTriggeredAt"]
+    },
+    {
+      "id": "hooks create",
+      "about": "Create a deploy hook. Its address is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/deploy-hooks"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "Name of the hook."},
+        {"name": "branch", "type": "string", "in": "body", "about": "Branch to build. Defaults to the production branch."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "hooks delete",
+      "about": "Delete a deploy hook. Its address stops working.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/deploy-hooks/{hookId}"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "hook", "type": "string", "in": "path", "key": "hookId", "required": true, "positional": true, "about": "Deploy hook id."}
+      ]
+    },
+    {
+      "id": "config list",
+      "about": "List the Live Config stores of a workspace.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/config-stores"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "stores",
+      "columns": ["id", "name", "itemCount", "sizeBytes", "version", "updatedAt"]
+    },
+    {
+      "id": "config create",
+      "about": "Create a store.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/config-stores"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "Store name."}
+      ],
+      "answer": "store"
+    },
+    {
+      "id": "config get",
+      "about": "Show a store with its items, tokens and versions.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}}
+      ]
+    },
+    {
+      "id": "config rename",
+      "about": "Rename a store.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "New name."}
+      ],
+      "answer": "store"
+    },
+    {
+      "id": "config delete",
+      "about": "Delete a store. Projects that read it get errors.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}}
+      ]
+    },
+    {
+      "id": "config items",
+      "about": "Show the items of a store.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}}
+      ],
+      "answer": "items",
+      "verbatim": true
+    },
+    {
+      "id": "config set",
+      "about": "Create or change one item. It is live within seconds.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/items"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "key", "type": "string", "in": "body", "key": "items.0.key", "required": true, "positional": true, "about": "Item key: letters, digits, dashes and underscores."},
+        {"name": "value", "type": "json", "in": "body", "key": "items.0.value", "required": true, "positional": true, "about": "JSON value: true, 42, \"text\", [1,2] or {\"a\":1}."}
+      ],
+      "columns": ["items"],
+      "fixed": {"items": [{"operation": "upsert"}]}
+    },
+    {
+      "id": "config unset",
+      "about": "Delete one item.",
+      "kind": "delete",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/items"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "key", "type": "string", "in": "body", "key": "items.0.key", "required": true, "positional": true, "about": "Item key."}
+      ],
+      "columns": ["items"],
+      "fixed": {"items": [{"operation": "delete"}]}
+    },
+    {
+      "id": "config change",
+      "about": "Apply several changes together. All of them are saved, or none.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/items"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "items", "type": "json", "in": "body", "required": true, "about": "JSON list of up to 100 changes: [{\"operation\":\"upsert\",\"key\":\"beta\",\"value\":true}]. Operations: create, update, upsert, delete."}
+      ],
+      "columns": ["items"]
+    },
+    {
+      "id": "config connect",
+      "about": "Connect a store to a project. The project gets the address in an environment variable.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/tokens"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "variable", "type": "string", "in": "body", "default": "LIVE_CONFIG", "about": "Name of the environment variable."}
+      ]
+    },
+    {
+      "id": "config create-token",
+      "about": "Create a read address for use outside Weond. It is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/tokens"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "label", "type": "string", "in": "body", "required": true, "positional": true, "about": "Label that says where it is used."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "config delete-token",
+      "about": "Delete a read address or disconnect a project.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/tokens/{tokenId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "token", "type": "string", "in": "path", "key": "tokenId", "required": true, "positional": true, "about": "Token id from \"config get\"."}
+      ]
+    },
+    {
+      "id": "config restore",
+      "about": "Bring back an earlier version of a store.",
+      "kind": "delete",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/config-stores/{storeId}/versions/{version}/restore"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "store", "type": "string", "in": "path", "key": "storeId", "required": true, "positional": true, "about": "Store name or id.", "lookup": {"path": "/api/workspaces/{workspaceId}/config-stores", "answer": "stores"}},
+        {"name": "version", "type": "integer", "in": "path", "required": true, "positional": true, "about": "Version number from \"config get\"."}
+      ]
+    },
+    {
+      "id": "env import",
+      "about": "Set many variables of a project at once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/variables/import"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "variables", "type": "json", "in": "body", "required": true, "secret": true, "about": "JSON list: [{\"key\":\"API_URL\",\"value\":\"https://example.com\"}]."},
+        {"name": "environments", "type": "strings", "in": "body", "required": true, "enum": ["production", "preview", "development"], "about": "Environments to set them for."}
+      ]
+    },
+    {
+      "id": "env history",
+      "about": "List earlier values of variables. Values are not shown.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/variables/history"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "changes",
+      "columns": ["id", "key", "environment", "action", "changedBy", "changedAt"]
+    },
+    {
+      "id": "env restore",
+      "about": "Bring back an earlier value.",
+      "kind": "delete",
+      "request": {"method": "POST", "path": "/api/projects/{id}/variables/history/{entryId}/restore"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "entry", "type": "string", "in": "path", "key": "entryId", "required": true, "positional": true, "about": "History entry id."}
+      ]
+    },
+    {
+      "id": "env clear-history",
+      "about": "Delete the stored earlier values of a project.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/variables/history"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "env build-keys",
+      "about": "List the variables that are also available while building.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/build-secrets"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "keys"
+    },
+    {
+      "id": "env use-in-builds",
+      "about": "Make a variable available while building.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/projects/{id}/build-secrets/{key}"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "key", "type": "string", "in": "path", "required": true, "positional": true, "about": "Variable name."}
+      ]
+    },
+    {
+      "id": "env not-in-builds",
+      "about": "Keep a variable out of builds.",
+      "kind": "change",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/build-secrets/{key}"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "key", "type": "string", "in": "path", "required": true, "positional": true, "about": "Variable name."}
+      ]
+    },
+    {
+      "id": "env-groups create",
+      "about": "Create a group of shared variables.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/env-groups"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "Group name."},
+        {"name": "description", "type": "string", "in": "body", "about": "What the group is for."}
+      ],
+      "answer": "group"
+    },
+    {
+      "id": "env-groups update",
+      "about": "Change the name or description of a group.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/env-groups/{id}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "none", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "group", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Group name or id.", "lookup": {"path": "/api/env-groups?workspaceId={workspaceId}", "answer": "groups"}},
+        {"name": "name", "type": "string", "in": "body", "about": "New name."},
+        {"name": "description", "type": "string", "in": "body", "about": "New description."}
+      ],
+      "answer": "group"
+    },
+    {
+      "id": "env-groups delete",
+      "about": "Delete a group. Linked projects lose its variables on their next deployment.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/env-groups/{id}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "none", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "group", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Group name or id.", "lookup": {"path": "/api/env-groups?workspaceId={workspaceId}", "answer": "groups"}}
+      ]
+    },
+    {
+      "id": "env-groups set",
+      "about": "Set a variable in a group.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/env-groups/{id}/vars"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "none", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "group", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Group name or id.", "lookup": {"path": "/api/env-groups?workspaceId={workspaceId}", "answer": "groups"}},
+        {"name": "key", "type": "string", "in": "body", "required": true, "positional": true, "about": "Variable name."},
+        {"name": "value", "type": "string", "in": "body", "required": true, "positional": true, "secret": true, "about": "Value. Use - to read it from standard input."},
+        {"name": "environments", "type": "strings", "in": "body", "enum": ["production", "preview", "development"], "about": "Environments it applies to."}
+      ]
+    },
+    {
+      "id": "env-groups unset",
+      "about": "Delete a variable from a group.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/env-groups/{id}/vars/{key}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "none", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "group", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Group name or id.", "lookup": {"path": "/api/env-groups?workspaceId={workspaceId}", "answer": "groups"}},
+        {"name": "key", "type": "string", "in": "path", "required": true, "positional": true, "about": "Variable name."}
+      ]
+    },
+    {
+      "id": "crons runs",
+      "about": "Show the latest runs of a cron job.",
+      "kind": "read",
+      "request": {"graphql": "CronRuns"},
+      "params": [
+        {"name": "cron", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Cron job id."}
+      ],
+      "answer": "cronRuns",
+      "columns": ["id", "trigger", "startedAt", "durationMs", "status", "error"]
+    },
+    {
+      "id": "crons update",
+      "about": "Change a cron job.",
+      "kind": "change",
+      "request": {"graphql": "UpdateCronJob"},
+      "params": [
+        {"name": "cron", "type": "string", "in": "body", "key": "input.id", "required": true, "positional": true, "about": "Cron job id."},
+        {"name": "name", "type": "string", "in": "body", "key": "input.name", "about": "New name."},
+        {"name": "schedule", "type": "string", "in": "body", "key": "input.schedule", "about": "New schedule in five fields, UTC."},
+        {"name": "path", "type": "string", "in": "body", "key": "input.path", "about": "New path."},
+        {"name": "method", "type": "string", "in": "body", "key": "input.httpMethod", "enum": ["GET", "POST"], "about": "HTTP method."},
+        {"name": "retries", "type": "integer", "in": "body", "key": "input.maxRetries", "about": "Retries after a failed run, 0 to 5."}
+      ],
+      "answer": "updateCronJob"
+    },
+    {
+      "id": "settings build",
+      "about": "Change how a project is built.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "productionBranch", "type": "string", "in": "body", "key": "input.productionBranch", "about": "Branch that is released to production."},
+        {"name": "rootDir", "type": "string", "in": "body", "key": "input.rootDir", "about": "Folder of the app in the repository."},
+        {"name": "installCommand", "type": "string", "in": "body", "key": "input.installCommand", "about": "Install command."},
+        {"name": "buildCommand", "type": "string", "in": "body", "key": "input.buildCommand", "about": "Build command."},
+        {"name": "outputDir", "type": "string", "in": "body", "key": "input.outputDir", "about": "Folder with the finished site."},
+        {"name": "startCommand", "type": "string", "in": "body", "key": "input.startCommand", "about": "Start command."},
+        {"name": "releaseCommand", "type": "string", "in": "body", "key": "input.releaseCommand", "about": "Command that runs before each release."},
+        {"name": "basePath", "type": "string", "in": "body", "key": "input.basePath", "about": "Path the app is served under."},
+        {"name": "ignoredPaths", "type": "strings", "in": "body", "key": "input.ignoredPaths", "about": "Paths whose changes do not start a deployment."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "settings previews",
+      "about": "Change preview deployments and their protection.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "input.previewEnabled", "about": "Build pull requests and other branches."},
+        {"name": "protection", "type": "string", "in": "body", "key": "input.previewProtection", "enum": ["none", "password", "members", "both"], "about": "Who can open previews."},
+        {"name": "password", "type": "string", "in": "body", "key": "input.previewPassword", "secret": true, "about": "Password for previews."},
+        {"name": "staged", "type": "boolean", "in": "body", "key": "input.stagedProduction", "about": "Keep production builds waiting until you promote them."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "settings measurement",
+      "about": "Turn analytics and speed measurement on or off.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "analytics", "type": "boolean", "in": "body", "key": "input.analyticsEnabled", "about": "Count visits."},
+        {"name": "speed", "type": "boolean", "in": "body", "key": "input.speedInsightsEnabled", "about": "Measure loading speed."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "settings images",
+      "about": "Change image optimization.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "input.imageOptimization.enabled", "about": "Resize and compress images."},
+        {"name": "quality", "type": "integer", "in": "body", "key": "input.imageOptimization.qualityDefault", "about": "Default quality, 1 to 100."},
+        {"name": "allowedOrigins", "type": "strings", "in": "body", "key": "input.imageOptimization.allowedOrigins", "about": "Other https:// addresses images may come from."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "settings page-cache",
+      "about": "Change incremental page regeneration.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "input.isr.enabled", "about": "Keep rendered pages in the cache."},
+        {"name": "secret", "type": "string", "in": "body", "key": "input.isr.revalidateSecret", "secret": true, "about": "Secret of 32 to 256 characters for clearing pages."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "settings skew-protection",
+      "about": "Keep visitors on the version of the app they opened.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "input.skewProtection.enabled", "required": true, "about": "Whether it is on."},
+        {"name": "maxAgeSeconds", "type": "integer", "in": "body", "key": "input.skewProtection.maxAgeSeconds", "about": "How long an old version stays available."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "firewall set",
+      "about": "Change the firewall of a project. Lists replace the current ones.",
+      "kind": "change",
+      "request": {"graphql": "UpdateProject"},
+      "params": [
+        {"name": "project", "type": "project", "in": "body", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "rateLimit", "type": "integer", "in": "body", "key": "input.wafRateLimitRpm", "about": "Requests one address may send per minute. 0 turns it off."},
+        {"name": "blockCountries", "type": "strings", "in": "body", "key": "input.wafBlockedCountries", "about": "Two-letter country codes to block."},
+        {"name": "blockIps", "type": "strings", "in": "body", "key": "input.wafBlockedIps", "about": "Addresses or ranges to block."},
+        {"name": "bots", "type": "string", "in": "body", "key": "input.wafBotProtection", "enum": ["off", "standard", "strict"], "about": "Bot protection."},
+        {"name": "attackMode", "type": "boolean", "in": "body", "key": "input.wafAttackChallengeMode", "about": "Ask every visitor for a short check while under attack."},
+        {"name": "rules", "type": "json", "in": "body", "key": "input.wafCustomRules", "about": "JSON list of rules: [{\"id\":\"r1\",\"name\":\"Block admin\",\"enabled\":true,\"action\":\"block\",\"matchAll\":true,\"conditions\":[{\"field\":\"path\",\"op\":\"starts_with\",\"value\":\"/admin\"}]}]."}
+      ],
+      "answer": "updateProject"
+    },
+    {
+      "id": "cache clear",
+      "about": "Clear one page or tag from the cache. It needs the secret from \"settings page-cache\".",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/revalidate"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "secret", "type": "string", "in": "bearer", "required": true, "secret": true, "about": "The secret set with \"settings page-cache\"."},
+        {"name": "path", "type": "string", "in": "body", "about": "Path to clear, for example /blog/first."},
+        {"name": "tag", "type": "string", "in": "body", "about": "Tag to clear, in place of a path."},
+        {"name": "host", "type": "string", "in": "body", "about": "Domain. Defaults to the weond.app address."}
+      ]
+    },
+    {
+      "id": "drafts get",
+      "about": "Show the draft mode of a project.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/draft-mode"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "draftMode"
+    },
+    {
+      "id": "drafts set",
+      "about": "Turn draft mode on or change it.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/draft-mode"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "default": true, "about": "Whether it is on."},
+        {"name": "provider", "type": "string", "in": "body", "enum": ["generic", "sanity", "contentful"], "about": "Where the content comes from."},
+        {"name": "rotateSecret", "type": "boolean", "in": "body", "about": "Create a new secret."},
+        {"name": "allowedOrigins", "type": "strings", "in": "body", "about": "Addresses of editors that may embed drafts."},
+        {"name": "ttlSeconds", "type": "integer", "in": "body", "about": "How long a draft link works."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "drafts link",
+      "about": "Create a link that opens a page as a draft.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/draft-mode/token"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "host", "type": "string", "in": "body", "required": true, "about": "Domain of the project."},
+        {"name": "path", "type": "string", "in": "body", "about": "Page path."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "drafts disable",
+      "about": "Turn draft mode off and remove its secret.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/draft-mode"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "draftMode"
+    },
+    {
+      "id": "analytics vitals",
+      "about": "Show loading speed as visitors measured it.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/analytics/vitals"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "range", "type": "string", "in": "query", "about": "Period, for example 24h, 7d or 30d."},
+        {"name": "from", "type": "time", "in": "query", "about": "Start time, in place of a range."},
+        {"name": "to", "type": "time", "in": "query", "about": "End time."}
+      ]
+    },
+    {
+      "id": "analytics bots",
+      "about": "Show traffic from bots.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/analytics/bots"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "range", "type": "string", "in": "query", "about": "Period, for example 24h, 7d or 30d."},
+        {"name": "from", "type": "time", "in": "query", "about": "Start time, in place of a range."},
+        {"name": "to", "type": "time", "in": "query", "about": "End time."}
+      ]
+    },
+    {
+      "id": "analytics security",
+      "about": "Show what the firewall blocked.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/analytics/security"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "range", "type": "string", "in": "query", "about": "Period, for example 24h, 7d or 30d."},
+        {"name": "from", "type": "time", "in": "query", "about": "Start time, in place of a range."},
+        {"name": "to", "type": "time", "in": "query", "about": "End time."}
+      ]
+    },
+    {
+      "id": "analytics live",
+      "about": "Show visitors that are on the site now.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/analytics/live"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "analytics funnel",
+      "about": "Show how many visitors pass each step.",
+      "kind": "read",
+      "request": {"method": "POST", "path": "/api/projects/{id}/analytics/funnels"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "steps", "type": "json", "in": "body", "required": true, "about": "JSON list: [{\"type\":\"pageview\",\"value\":\"/\"},{\"type\":\"pageview\",\"value\":\"/pricing\"}]."},
+        {"name": "range", "type": "string", "in": "body", "about": "Period, for example 7d."}
+      ]
+    },
+    {
+      "id": "alerts list",
+      "about": "List alert rules.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/alerts"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "rules",
+      "columns": ["id", "name", "metric", "threshold", "channel", "targetHint", "enabled", "lastTriggeredAt"]
+    },
+    {
+      "id": "alerts history",
+      "about": "List alerts that were sent.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/alerts"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "events",
+      "columns": ["createdAt", "metric", "observedValue", "threshold", "status", "errorMessage"]
+    },
+    {
+      "id": "alerts create",
+      "about": "Create an alert rule.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/alerts"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "required": true, "about": "Rule name."},
+        {"name": "metric", "type": "string", "in": "body", "required": true, "enum": ["5xx_rate", "5xx_count", "p95_latency_ms", "healthcheck_failures", "runtime_error_logs", "deploy_failed", "deploy_finished", "auto_rollback", "cron_failed"], "about": "What to watch."},
+        {"name": "channel", "type": "string", "in": "body", "required": true, "enum": ["email", "discord", "slack", "telegram", "webhook"], "about": "Where the alert goes."},
+        {"name": "target", "type": "string", "in": "body", "required": true, "secret": true, "about": "E-mail address or webhook address. For Telegram: bot token, a space and the chat id."},
+        {"name": "threshold", "type": "number", "in": "body", "about": "Value that triggers the alert."},
+        {"name": "windowMinutes", "type": "integer", "in": "body", "about": "Period the value is measured over."},
+        {"name": "cooldownMinutes", "type": "integer", "in": "body", "about": "Pause between two alerts."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "about": "Limit it to one project (slug or id)."},
+        {"name": "enabled", "type": "boolean", "in": "body", "about": "Whether the rule is active."}
+      ]
+    },
+    {
+      "id": "alerts update",
+      "about": "Change an alert rule.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/alerts/{ruleId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "rule", "type": "string", "in": "path", "key": "ruleId", "required": true, "positional": true, "about": "Alert rule id."},
+        {"name": "name", "type": "string", "in": "body", "about": "Rule name."},
+        {"name": "metric", "type": "string", "in": "body", "enum": ["5xx_rate", "5xx_count", "p95_latency_ms", "healthcheck_failures", "runtime_error_logs", "deploy_failed", "deploy_finished", "auto_rollback", "cron_failed"], "about": "What to watch."},
+        {"name": "channel", "type": "string", "in": "body", "enum": ["email", "discord", "slack", "telegram", "webhook"], "about": "Where the alert goes."},
+        {"name": "target", "type": "string", "in": "body", "secret": true, "about": "E-mail address or webhook address. For Telegram: bot token, a space and the chat id."},
+        {"name": "threshold", "type": "number", "in": "body", "about": "Value that triggers the alert."},
+        {"name": "windowMinutes", "type": "integer", "in": "body", "about": "Period the value is measured over."},
+        {"name": "cooldownMinutes", "type": "integer", "in": "body", "about": "Pause between two alerts."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "about": "Limit it to one project (slug or id)."},
+        {"name": "enabled", "type": "boolean", "in": "body", "about": "Whether the rule is active."}
+      ]
+    },
+    {
+      "id": "alerts test",
+      "about": "Send a test alert.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/alerts/{ruleId}/test"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "rule", "type": "string", "in": "path", "key": "ruleId", "required": true, "positional": true, "about": "Alert rule id."}
+      ]
+    },
+    {
+      "id": "alerts delete",
+      "about": "Delete an alert rule.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/alerts/{ruleId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "rule", "type": "string", "in": "path", "key": "ruleId", "required": true, "positional": true, "about": "Alert rule id."}
+      ]
+    },
+    {
+      "id": "webhooks list",
+      "about": "List outgoing webhooks.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/webhooks"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "webhooks",
+      "columns": ["id", "urlHint", "events", "projectId", "enabled", "createdAt"]
+    },
+    {
+      "id": "webhooks events",
+      "about": "List the events a webhook can receive.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/webhooks"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "events"
+    },
+    {
+      "id": "webhooks deliveries",
+      "about": "List the latest deliveries.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/webhooks"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "deliveries",
+      "columns": ["id", "event", "status", "attempts", "responseStatus", "error", "createdAt"]
+    },
+    {
+      "id": "webhooks create",
+      "about": "Create a webhook. Its signing secret is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/webhooks"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "url", "type": "string", "in": "body", "required": true, "positional": true, "about": "https:// address that receives the events."},
+        {"name": "events", "type": "strings", "in": "body", "required": true, "about": "Events to send. \"webhooks events\" lists them."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "about": "Limit it to one project (slug or id)."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "webhooks toggle",
+      "about": "Turn a webhook on or off.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/webhooks/{hookId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "webhook", "type": "string", "in": "path", "key": "hookId", "required": true, "positional": true, "about": "Webhook id."},
+        {"name": "enabled", "type": "boolean", "in": "body", "required": true, "about": "Whether it receives events."}
+      ]
+    },
+    {
+      "id": "webhooks test",
+      "about": "Send a test event.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/webhooks/{hookId}/test"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "webhook", "type": "string", "in": "path", "key": "hookId", "required": true, "positional": true, "about": "Webhook id."}
+      ]
+    },
+    {
+      "id": "webhooks retry",
+      "about": "Send a failed delivery again.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/webhook-deliveries/{deliveryId}/retry"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "delivery", "type": "string", "in": "path", "key": "deliveryId", "required": true, "positional": true, "about": "Delivery id."}
+      ]
+    },
+    {
+      "id": "webhooks delete",
+      "about": "Delete a webhook.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/webhooks/{hookId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "webhook", "type": "string", "in": "path", "key": "hookId", "required": true, "positional": true, "about": "Webhook id."}
+      ]
+    },
+    {
+      "id": "drains list",
+      "about": "List log drains.",
+      "kind": "read",
+      "request": {"graphql": "LogDrains"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "logDrains",
+      "columns": ["id", "name", "url", "format", "sources", "enabled", "lastStatus", "lastError"]
+    },
+    {
+      "id": "drains create",
+      "about": "Create a log drain.",
+      "kind": "change",
+      "request": {"graphql": "CreateLogDrain"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "input.workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "key": "input.name", "required": true, "about": "Name."},
+        {"name": "url", "type": "string", "in": "body", "key": "input.url", "required": true, "about": "https:// address that receives the logs."},
+        {"name": "format", "type": "string", "in": "body", "key": "input.format", "enum": ["json", "ndjson", "otel"], "default": "json", "about": "Format."},
+        {"name": "sources", "type": "strings", "in": "body", "key": "input.sources", "enum": ["build", "runtime", "edge", "audit"], "about": "Logs to send."},
+        {"name": "project", "type": "project", "in": "body", "key": "input.projectId", "about": "Limit it to one project (slug or id)."},
+        {"name": "secret", "type": "string", "in": "body", "key": "input.secret", "secret": true, "about": "Secret for the signature header."}
+      ],
+      "answer": "createLogDrain",
+      "showsSecret": true
+    },
+    {
+      "id": "drains toggle",
+      "about": "Turn a log drain on or off.",
+      "kind": "change",
+      "request": {"graphql": "ToggleLogDrain"},
+      "params": [
+        {"name": "drain", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Log drain id."},
+        {"name": "enabled", "type": "boolean", "in": "body", "required": true, "about": "Whether it sends logs."}
+      ],
+      "answer": "toggleLogDrain"
+    },
+    {
+      "id": "drains test",
+      "about": "Send a test entry.",
+      "kind": "change",
+      "request": {"graphql": "TestLogDrain"},
+      "params": [
+        {"name": "drain", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Log drain id."}
+      ],
+      "answer": "testLogDrain"
+    },
+    {
+      "id": "drains delete",
+      "about": "Delete a log drain.",
+      "kind": "delete",
+      "request": {"graphql": "DeleteLogDrain"},
+      "params": [
+        {"name": "drain", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Log drain id."}
+      ],
+      "answer": "deleteLogDrain"
+    },
+    {
+      "id": "plugins connect",
+      "about": "Connect a service with its API key.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/plugins/{provider}/connect"},
+      "params": [
+        {"name": "provider", "type": "string", "in": "path", "required": true, "positional": true, "about": "Service id from \"plugins list\", for example neon."},
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "apiKey", "type": "string", "in": "body", "required": true, "secret": true, "about": "API key of the service. Use - to read it from standard input."},
+        {"name": "email", "type": "string", "in": "body", "about": "Account e-mail. Only some services need it."}
+      ],
+      "answer": "connection"
+    },
+    {
+      "id": "plugins disconnect",
+      "about": "Disconnect a service.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/plugins/{provider}/connect"},
+      "params": [
+        {"name": "provider", "type": "string", "in": "path", "required": true, "positional": true, "about": "Service id from \"plugins list\", for example neon."},
+        {"name": "workspace", "type": "workspace", "in": "query", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "removeEnvVars", "type": "boolean", "in": "query", "about": "Also remove the variables it created."}
+      ]
+    },
+    {
+      "id": "plugins resources",
+      "about": "List the databases or stores of a connected service.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/plugins/{provider}/resources"},
+      "params": [
+        {"name": "provider", "type": "string", "in": "path", "required": true, "positional": true, "about": "Service id from \"plugins list\", for example neon."},
+        {"name": "workspace", "type": "workspace", "in": "query", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "resources",
+      "columns": ["id", "name", "region", "status"]
+    },
+    {
+      "id": "plugins bind",
+      "about": "Give a project access to a database or store.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/plugins/{provider}/bind"},
+      "params": [
+        {"name": "provider", "type": "string", "in": "path", "required": true, "positional": true, "about": "Service id from \"plugins list\", for example neon."},
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "resource", "type": "string", "in": "body", "key": "resourceId", "required": true, "about": "Resource id from \"plugins resources\"."},
+        {"name": "resourceName", "type": "string", "in": "body", "about": "Name to show."},
+        {"name": "environments", "type": "strings", "in": "body", "required": true, "enum": ["production", "preview", "development"], "about": "Environments that get the variables."},
+        {"name": "envPrefix", "type": "string", "in": "body", "about": "Prefix for the variable names."}
+      ]
+    },
+    {
+      "id": "plugins bind-manual",
+      "about": "Save the connection values of a service yourself.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/plugins/{provider}/bind-manual"},
+      "params": [
+        {"name": "provider", "type": "string", "in": "path", "required": true, "positional": true, "about": "Service id from \"plugins list\", for example neon."},
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "variables", "type": "json", "in": "body", "required": true, "secret": true, "about": "JSON object with the variables: {\"DATABASE_URL\":\"...\"}."},
+        {"name": "environments", "type": "strings", "in": "body", "required": true, "enum": ["production", "preview", "development"], "about": "Environments that get the variables."},
+        {"name": "resourceName", "type": "string", "in": "body", "about": "Name to show."}
+      ]
+    },
+    {
+      "id": "plugins sync",
+      "about": "Write the variables of a binding again.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/plugin-bindings/{id}/sync"},
+      "params": [
+        {"name": "binding", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Binding id from \"plugins list\"."}
+      ]
+    },
+    {
+      "id": "plugins unbind",
+      "about": "Remove a binding from a project.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/plugin-bindings/{id}"},
+      "params": [
+        {"name": "binding", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Binding id."},
+        {"name": "removeEnvVars", "type": "boolean", "in": "query", "about": "Also remove its variables."}
+      ]
+    },
+    {
+      "id": "workspaces create",
+      "about": "Create a workspace.",
+      "kind": "change",
+      "request": {"graphql": "CreateWorkspace"},
+      "params": [
+        {"name": "name", "type": "string", "in": "body", "key": "input.name", "required": true, "positional": true, "about": "Name."},
+        {"name": "slug", "type": "string", "in": "body", "key": "input.slug", "about": "Short name for addresses."}
+      ],
+      "answer": "createWorkspace"
+    },
+    {
+      "id": "workspaces update",
+      "about": "Rename a workspace.",
+      "kind": "change",
+      "request": {"graphql": "UpdateWorkspace"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "id", "required": true, "explicit": true, "about": "Workspace slug or id."},
+        {"name": "name", "type": "string", "in": "body", "key": "input.name", "about": "New name."},
+        {"name": "slug", "type": "string", "in": "body", "key": "input.slug", "about": "New short name."}
+      ],
+      "answer": "updateWorkspace"
+    },
+    {
+      "id": "workspaces delete",
+      "about": "Delete a workspace with all its projects.",
+      "kind": "delete",
+      "request": {"graphql": "DeleteWorkspace"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "id", "required": true, "explicit": true, "about": "Workspace slug or id."},
+        {"name": "confirmCreditForfeiture", "type": "boolean", "in": "body", "about": "Confirm that remaining credit is lost."},
+        {"name": "totpCode", "type": "string", "in": "body", "secret": true, "about": "Two-factor code. Only asked for when the account uses two-factor authentication."}
+      ],
+      "answer": "deleteWorkspace",
+      "personal": true
+    },
+    {
+      "id": "workspaces transfer",
+      "about": "Make another member the owner.",
+      "kind": "delete",
+      "request": {"graphql": "TransferWorkspaceOwnership"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "explicit": true, "about": "Workspace slug or id."},
+        {"name": "to", "type": "string", "in": "body", "key": "newOwnerUserId", "required": true, "about": "User id of the new owner, from \"members list\"."},
+        {"name": "totpCode", "type": "string", "in": "body", "secret": true, "about": "Two-factor code. Only asked for when the account uses two-factor authentication."}
+      ],
+      "answer": "transferWorkspaceOwnership",
+      "personal": true
+    },
+    {
+      "id": "workspaces logs",
+      "about": "Search the logs of all projects in a workspace.",
+      "kind": "read",
+      "request": {"graphql": "WorkspaceLogs"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "search", "type": "string", "in": "body", "about": "Text to look for."},
+        {"name": "source", "type": "string", "in": "body", "enum": ["build", "runtime", "edge", "audit"], "about": "Kind of log."},
+        {"name": "level", "type": "string", "in": "body", "about": "Level, for example error."},
+        {"name": "project", "type": "project", "in": "body", "key": "projectId", "about": "Limit it to one project (slug or id)."},
+        {"name": "from", "type": "time", "in": "body", "about": "Start time."},
+        {"name": "to", "type": "time", "in": "body", "about": "End time."},
+        {"name": "limit", "type": "integer", "in": "body", "about": "Number of lines."}
+      ],
+      "answer": "workspaceLogs",
+      "columns": ["timestamp", "source", "level", "projectName", "message"]
+    },
+    {
+      "id": "members list",
+      "about": "List the members of a workspace.",
+      "kind": "read",
+      "request": {"graphql": "WorkspaceMembers"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "workspaceMembers",
+      "columns": ["userId", "name", "email", "role", "joinedAt"]
+    },
+    {
+      "id": "members invite",
+      "about": "Invite somebody by e-mail.",
+      "kind": "change",
+      "request": {"graphql": "InviteWorkspaceMember"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "email", "type": "string", "in": "body", "required": true, "positional": true, "about": "E-mail address."},
+        {"name": "role", "type": "string", "in": "body", "enum": ["admin", "developer", "viewer"], "default": "developer", "about": "Role in the workspace."}
+      ],
+      "answer": "inviteWorkspaceMember",
+      "personal": true
+    },
+    {
+      "id": "members invitations",
+      "about": "List open invitations of a workspace.",
+      "kind": "read",
+      "request": {"graphql": "WorkspaceInvitations"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "workspaceInvitations",
+      "columns": ["id", "email", "role", "status", "expiresAt"]
+    },
+    {
+      "id": "members resend",
+      "about": "Send an invitation again.",
+      "kind": "change",
+      "request": {"graphql": "ResendWorkspaceInvitation"},
+      "params": [
+        {"name": "invitation", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Invitation id."}
+      ],
+      "answer": "resendWorkspaceInvitation",
+      "personal": true
+    },
+    {
+      "id": "members revoke",
+      "about": "Withdraw an invitation.",
+      "kind": "delete",
+      "request": {"graphql": "RevokeWorkspaceInvitation"},
+      "params": [
+        {"name": "invitation", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Invitation id."}
+      ],
+      "answer": "revokeWorkspaceInvitation",
+      "personal": true
+    },
+    {
+      "id": "members role",
+      "about": "Change the role of a member.",
+      "kind": "change",
+      "request": {"graphql": "UpdateWorkspaceMemberRole"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "user", "type": "string", "in": "body", "key": "userId", "required": true, "positional": true, "about": "User id from \"members list\"."},
+        {"name": "role", "type": "string", "in": "body", "required": true, "positional": true, "enum": ["admin", "developer", "viewer"], "about": "New role."}
+      ],
+      "answer": "updateWorkspaceMemberRole",
+      "personal": true
+    },
+    {
+      "id": "members remove",
+      "about": "Remove a member from a workspace.",
+      "kind": "delete",
+      "request": {"graphql": "RemoveWorkspaceMember"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "user", "type": "string", "in": "body", "key": "userId", "required": true, "positional": true, "about": "User id from \"members list\"."}
+      ],
+      "answer": "removeWorkspaceMember",
+      "personal": true
+    },
+    {
+      "id": "members my-invitations",
+      "about": "List invitations you received.",
+      "kind": "read",
+      "request": {"graphql": "MyWorkspaceInvitations"},
+      "params": [],
+      "answer": "myWorkspaceInvitations",
+      "columns": ["id", "workspaceName", "role", "expiresAt"]
+    },
+    {
+      "id": "members accept",
+      "about": "Accept an invitation you received.",
+      "kind": "change",
+      "request": {"graphql": "AcceptWorkspaceInvitation"},
+      "params": [
+        {"name": "invitation", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Invitation id."}
+      ],
+      "answer": "acceptWorkspaceInvitation",
+      "personal": true
+    },
+    {
+      "id": "members decline",
+      "about": "Decline an invitation you received.",
+      "kind": "delete",
+      "request": {"graphql": "DeclineWorkspaceInvitation"},
+      "params": [
+        {"name": "invitation", "type": "string", "in": "body", "key": "id", "required": true, "positional": true, "about": "Invitation id."}
+      ],
+      "answer": "declineWorkspaceInvitation",
+      "personal": true
+    },
+    {
+      "id": "tokens list",
+      "about": "List your access tokens.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/tokens"},
+      "params": [],
+      "answer": "tokens",
+      "columns": ["id", "name", "tokenPrefix", "scopes", "workspaceId", "lastUsedAt", "expiresAt"],
+      "personal": true
+    },
+    {
+      "id": "tokens create",
+      "about": "Create an access token. It is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/tokens"},
+      "params": [
+        {"name": "name", "type": "string", "in": "body", "required": true, "positional": true, "about": "Name."},
+        {"name": "scopes", "type": "strings", "in": "body", "required": true, "about": "What it may do: read, write, deploy, projects:read, projects:write, deployments:write, env:read, env:write, domains:write, logs:read, source:read."},
+        {"name": "onlyWorkspace", "type": "string", "in": "body", "key": "workspaceId", "about": "Limit it to one workspace id."},
+        {"name": "expiresInDays", "type": "integer", "in": "body", "default": 90, "about": "Days until it expires, 1 to 365."},
+        {"name": "totpCode", "type": "string", "in": "body", "secret": true, "about": "Two-factor code. Only asked for when the account uses two-factor authentication."}
+      ],
+      "columns": ["token", "name", "scopes", "expiresAt"],
+      "showsSecret": true,
+      "personal": true
+    },
+    {
+      "id": "tokens revoke",
+      "about": "Revoke an access token.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/tokens/{id}"},
+      "params": [
+        {"name": "token", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Token id."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "billing plans",
+      "about": "List plans and prices.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/payouts/plans"},
+      "params": []
+    },
+    {
+      "id": "billing subscription",
+      "about": "Show the plan of a workspace.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/payouts/subscription"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "query", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ]
+    },
+    {
+      "id": "billing credits",
+      "about": "Show the prepaid credit of a workspace.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/payouts/credits"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "query", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ]
+    },
+    {
+      "id": "billing spending-limit",
+      "about": "Allow use beyond the plan from prepaid credit, up to a limit.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/payouts/payg"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "enabled", "type": "boolean", "in": "body", "required": true, "about": "Whether use beyond the plan is allowed."},
+        {"name": "limitCents", "type": "integer", "in": "body", "key": "spendCapCents", "about": "Highest amount per month, in US cents."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "billing upgrade",
+      "about": "Create a payment link for a plan. You pay in the browser.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/payouts/checkout"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "plan", "type": "string", "in": "body", "key": "planId", "required": true, "positional": true, "enum": ["vibe", "pro"], "about": "Plan to change to."},
+        {"name": "cycle", "type": "string", "in": "body", "key": "billingCycle", "enum": ["monthly", "quarterly", "annual"], "default": "monthly", "about": "Billing period."},
+        {"name": "promo", "type": "string", "in": "body", "about": "Discount code."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "billing add-credit",
+      "about": "Create a payment link for prepaid credit. You pay in the browser.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/payouts/credits/checkout"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "cents", "type": "integer", "in": "body", "key": "amountCents", "required": true, "about": "Amount in US cents, from 1000."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "billing portal",
+      "about": "Create a link to invoices, payment method and cancellation.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/payouts/portal"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "notifications list",
+      "about": "List your notifications.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/notifications"},
+      "params": [
+        {"name": "unreadOnly", "type": "boolean", "in": "query", "about": "Only unread ones."},
+        {"name": "limit", "type": "integer", "in": "query", "about": "How many."}
+      ],
+      "answer": "notifications",
+      "columns": ["id", "title", "body", "readAt", "createdAt"]
+    },
+    {
+      "id": "notifications read",
+      "about": "Mark a notification as read.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/notifications/{id}/read"},
+      "params": [
+        {"name": "notification", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Notification id."}
+      ]
+    },
+    {
+      "id": "notifications read-all",
+      "about": "Mark all notifications as read.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/notifications/read-all"},
+      "params": []
+    },
+    {
+      "id": "notifications delete",
+      "about": "Delete a notification.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/notifications/{id}"},
+      "params": [
+        {"name": "notification", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Notification id."}
+      ]
+    },
+    {
+      "id": "notifications clear",
+      "about": "Delete all read notifications.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/notifications/read"},
+      "params": []
+    },
+    {
+      "id": "security audit-log",
+      "about": "List who changed what.",
+      "kind": "read",
+      "request": {"graphql": "AuditLogs"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "limit", "type": "integer", "in": "body", "default": 50, "about": "How many entries."}
+      ],
+      "answer": "auditLogs",
+      "columns": ["createdAt", "actorName", "action", "resourceType", "resourceId", "ipAddress"]
+    },
+    {
+      "id": "security export-audit-log",
+      "about": "Export the whole audit log.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/audit-logs/export"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "fixedQuery": {"format": "json"}
+    },
+    {
+      "id": "security policy",
+      "about": "Show the security policy.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/security-policy"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ]
+    },
+    {
+      "id": "security set-policy",
+      "about": "Change the security policy.",
+      "kind": "delete",
+      "request": {"method": "PUT", "path": "/api/workspaces/{workspaceId}/security-policy"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "require2fa", "type": "boolean", "in": "body", "about": "Members need two-factor authentication."},
+        {"name": "sessionTtlHours", "type": "integer", "in": "body", "about": "Hours until members sign in again."},
+        {"name": "allowedIpCidrs", "type": "strings", "in": "body", "about": "Address ranges members may work from."},
+        {"name": "auditRetentionDays", "type": "integer", "in": "body", "about": "Days the audit log is kept."},
+        {"name": "defaultRegionPolicy", "type": "string", "in": "body", "enum": ["global", "eu", "us"], "about": "Region of new projects."}
+      ]
+    },
+    {
+      "id": "security sso",
+      "about": "Show the single sign-on settings.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/sso"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "sso"
+    },
+    {
+      "id": "security set-sso",
+      "about": "Save the single sign-on settings.",
+      "kind": "delete",
+      "request": {"method": "PUT", "path": "/api/workspaces/{workspaceId}/sso"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "type", "type": "string", "in": "body", "key": "providerType", "required": true, "enum": ["saml", "oidc"], "about": "Protocol."},
+        {"name": "enabled", "type": "boolean", "in": "body", "required": true, "about": "Whether it is on."},
+        {"name": "enforced", "type": "boolean", "in": "body", "required": true, "about": "Members can only sign in this way."},
+        {"name": "domains", "type": "strings", "in": "body", "key": "verifiedDomains", "required": true, "about": "Verified e-mail domains."},
+        {"name": "idpEntityId", "type": "string", "in": "body", "about": "SAML entity id."},
+        {"name": "idpSsoUrl", "type": "string", "in": "body", "about": "SAML sign-in address."},
+        {"name": "idpCertPem", "type": "string", "in": "body", "about": "SAML certificate. Use @file to read a file."},
+        {"name": "issuer", "type": "string", "in": "body", "key": "oidcIssuerUrl", "about": "OIDC issuer address."},
+        {"name": "clientId", "type": "string", "in": "body", "key": "oidcClientId", "about": "OIDC client id."},
+        {"name": "clientSecret", "type": "string", "in": "body", "key": "oidcClientSecret", "secret": true, "about": "OIDC client secret."}
+      ],
+      "answer": "sso"
+    },
+    {
+      "id": "security delete-sso",
+      "about": "Remove single sign-on.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/sso"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ]
+    },
+    {
+      "id": "security domain-token",
+      "about": "Show the DNS record that proves a domain is yours.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/sso/domain-token"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "domain", "type": "string", "in": "query", "required": true, "positional": true, "about": "E-mail domain."}
+      ]
+    },
+    {
+      "id": "security scim-tokens",
+      "about": "List SCIM tokens.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/scim/tokens"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ],
+      "answer": "tokens"
+    },
+    {
+      "id": "security create-scim-token",
+      "about": "Create a SCIM token. It is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/workspaces/{workspaceId}/scim/tokens"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "label", "type": "string", "in": "body", "required": true, "positional": true, "about": "Label."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "security delete-scim-token",
+      "about": "Delete a SCIM token.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/workspaces/{workspaceId}/scim/tokens/{tokenId}"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "token", "type": "string", "in": "path", "key": "tokenId", "required": true, "positional": true, "about": "SCIM token id."}
+      ]
+    },
+    {
+      "id": "repos accounts",
+      "about": "List your GitHub accounts and organizations.",
+      "kind": "read",
+      "request": {"graphql": "GithubAccounts"},
+      "params": [],
+      "answer": "githubAccounts"
+    },
+    {
+      "id": "repos github",
+      "about": "List your GitHub repositories.",
+      "kind": "read",
+      "request": {"graphql": "GithubRepos"},
+      "params": [
+        {"name": "owner", "type": "string", "in": "body", "about": "Account or organization."}
+      ],
+      "answer": "githubRepos"
+    },
+    {
+      "id": "repos github-branches",
+      "about": "List the branches of a GitHub repository.",
+      "kind": "read",
+      "request": {"graphql": "GithubBranches"},
+      "params": [
+        {"name": "owner", "type": "string", "in": "body", "required": true, "positional": true, "about": "Account or group."},
+        {"name": "repo", "type": "string", "in": "body", "required": true, "positional": true, "about": "Repository name."}
+      ],
+      "answer": "githubBranches"
+    },
+    {
+      "id": "repos gitlab",
+      "about": "List your GitLab repositories.",
+      "kind": "read",
+      "request": {"graphql": "GitlabRepos"},
+      "params": [],
+      "answer": "gitlabRepos"
+    },
+    {
+      "id": "repos gitlab-branches",
+      "about": "List the branches of a GitLab repository.",
+      "kind": "read",
+      "request": {"graphql": "GitlabBranches"},
+      "params": [
+        {"name": "owner", "type": "string", "in": "body", "required": true, "positional": true, "about": "Account or group."},
+        {"name": "repo", "type": "string", "in": "body", "required": true, "positional": true, "about": "Repository name."}
+      ],
+      "answer": "gitlabBranches"
+    },
+    {
+      "id": "repos bitbucket",
+      "about": "List your Bitbucket repositories.",
+      "kind": "read",
+      "request": {"graphql": "BitbucketRepos"},
+      "params": [],
+      "answer": "bitbucketRepos"
+    },
+    {
+      "id": "repos bitbucket-branches",
+      "about": "List the branches of a Bitbucket repository.",
+      "kind": "read",
+      "request": {"graphql": "BitbucketBranches"},
+      "params": [
+        {"name": "owner", "type": "string", "in": "body", "required": true, "positional": true, "about": "Account or group."},
+        {"name": "repo", "type": "string", "in": "body", "required": true, "positional": true, "about": "Repository name."}
+      ],
+      "answer": "bitbucketBranches"
+    },
+    {
+      "id": "repos inspect",
+      "about": "Detect the framework and build settings of a repository.",
+      "kind": "read",
+      "request": {"graphql": "InspectRepo"},
+      "params": [
+        {"name": "repository", "type": "string", "in": "body", "key": "input.repoFullName", "required": true, "positional": true, "about": "Full name, for example acme/shop."},
+        {"name": "branch", "type": "string", "in": "body", "key": "input.branch", "about": "Branch."},
+        {"name": "rootDir", "type": "string", "in": "body", "key": "input.rootDir", "about": "Folder of the app."},
+        {"name": "provider", "type": "string", "in": "body", "key": "input.provider", "enum": ["github", "gitlab", "bitbucket"], "default": "github", "about": "Git provider."}
+      ],
+      "answer": "inspectRepo"
+    },
+    {
+      "id": "templates list",
+      "about": "List starter templates.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/templates"},
+      "params": [],
+      "answer": "templates",
+      "columns": ["slug", "name", "framework", "category", "tagline"]
+    },
+    {
+      "id": "templates use",
+      "about": "Create a repository in your Git account from a template.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/templates/{slug}/create-repo"},
+      "params": [
+        {"name": "template", "type": "string", "in": "path", "key": "slug", "required": true, "positional": true, "about": "Template slug."},
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "key": "repoName", "required": true, "about": "Name of the new repository."},
+        {"name": "private", "type": "boolean", "in": "body", "default": true, "about": "Make it private."},
+        {"name": "provider", "type": "string", "in": "body", "enum": ["github", "gitlab", "bitbucket"], "default": "github", "about": "Git provider."}
+      ],
+      "personal": true
+    },
+    {
+      "id": "regions list",
+      "about": "List the regions you can deploy to.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/regions"},
+      "params": [],
+      "answer": "regions"
+    }
+  ]
+}

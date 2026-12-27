@@ -215,7 +215,7 @@ pub fn parse_gate_target(raw_target: &str, host_override: Option<&str>) -> Resul
         bail!("specify a local target such as 'localhost:5173' or '3000'");
     }
 
-    // Pure numeric port shorthand: e.g. `weonc gate 5173`
+    // Pure numeric port shorthand: e.g. `wec gate 5173`
     if trimmed.bytes().all(|b| b.is_ascii_digit()) {
         let port: u16 = trimmed
             .parse()
@@ -301,7 +301,7 @@ fn build_gate_target(host: Option<&str>, port: u16) -> Result<GateTarget> {
 
 fn extract_api_error(status: StatusCode, body: &[u8]) -> String {
     if status == StatusCode::UNAUTHORIZED {
-        return "authentication required or session expired; run 'weonc connect' first".to_string();
+        return "authentication required or session expired; run 'wec connect' first".to_string();
     }
     format_rest_error(status, body)
 }
@@ -364,7 +364,7 @@ pub fn run_list(ctx: &Context, workspace: Option<&str>) -> Result<()> {
         data.usage.max_concurrent
     );
     if data.gates.is_empty() {
-        println!("No gates opened yet. Run 'weonc gate <port>' to expose a local server.");
+        println!("No gates opened yet. Run 'wec gate <port>' to expose a local server.");
         return Ok(());
     }
     println!();

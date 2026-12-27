@@ -1,6 +1,8 @@
+use crate::commands::logs::stream_build_logs_until_done;
 use crate::commands::{Context, is_uuid_like, resolve_project, validate_branch_name};
 use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
+use crate::ui;
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::StatusCode;
@@ -55,7 +57,7 @@ fn send_deploy_request(
     Ok((status, body))
 }
 
-pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()> {
+pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>, wait: bool) -> Result<()> {
     let clean_branch = match branch {
         Some(raw) => Some(validate_branch_name(raw)?),
         None => None,
@@ -98,7 +100,7 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     let trimmed_slug = resolved_slug.as_str();
 
     if status == StatusCode::UNAUTHORIZED {
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
         bail!("deployment failed ({})", format_rest_error(status, &body));
@@ -107,7 +109,7 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     let result: DeployEnvelope =
         serde_json::from_slice(&body).context("failed to decode deployment response")?;
 
-    if ctx.json {
+    if ctx.json && !wait {
         return ctx.print_json(&json!({
             "project": trimmed_slug,
             "branch": clean_branch.as_deref(),
@@ -115,11 +117,22 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
             "previewUrl": result.data.project.preview_url,
         }));
     }
+    if ctx.json {
+        let status = stream_build_logs_until_done(ctx, token, &result.data.deployment_id)?;
+        ctx.print_json(&json!({
+            "project": trimmed_slug,
+            "branch": clean_branch.as_deref(),
+            "deploymentId": result.data.deployment_id,
+            "previewUrl": result.data.project.preview_url,
+            "status": status,
+        }))?;
+        return check_finished(&status);
+    }
 
     let dep_id = sanitize_terminal_text(&result.data.deployment_id);
     let preview = sanitize_terminal_text(&result.data.project.preview_url);
 
-    println!("Deployment triggered.");
+    ui::success("Deployment triggered.");
     println!("  Project:       {}", sanitize_terminal_text(trimmed_slug));
     if let Some(ref b) = clean_branch {
         println!("  Branch:        {}", sanitize_terminal_text(b));
@@ -128,8 +141,28 @@ pub fn run(ctx: &Context, slug: Option<&str>, branch: Option<&str>) -> Result<()
     if !preview.is_empty() {
         println!("  Preview URL:   {preview}");
     }
-    println!("\nFollow progress with: weonc logs {dep_id} --follow");
+    if wait {
+        let status = stream_build_logs_until_done(ctx, token, &result.data.deployment_id)?;
+        check_finished(&status)?;
+        ui::success("The deployment is ready.");
+        return Ok(());
+    }
+    println!("\nFollow progress with: wec logs {dep_id} --follow");
     Ok(())
+}
+
+fn check_finished(status: &str) -> Result<()> {
+    // A project that holds production builds back ends with "staged".
+    if matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "ready" | "staged"
+    ) {
+        return Ok(());
+    }
+    bail!(
+        "the deployment finished with status '{}'",
+        sanitize_terminal_text(status)
+    )
 }
 
 #[cfg(test)]
@@ -145,7 +178,7 @@ mod tests {
             token_override: Some(zeroize::Zeroizing::new("tok_test".into())),
             token_source_hint: None,
         };
-        let err = run(&ctx, Some("my-app"), Some("-u")).unwrap_err();
+        let err = run(&ctx, Some("my-app"), Some("-u"), false).unwrap_err();
         assert!(err.to_string().contains("cannot start with '-'"));
     }
 
@@ -203,6 +236,7 @@ mod tests {
             &ctx,
             Some("550e8400-e29b-41d4-a716-446655440000"),
             Some("main"),
+            false,
         )
         .unwrap();
         handle.join().unwrap();

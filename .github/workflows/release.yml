@@ -19,23 +19,18 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             archive: tar.gz
-            bin: weonc
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
-            bin: weonc
           - os: macos-latest
             target: x86_64-apple-darwin
             archive: tar.gz
-            bin: weonc
           - os: macos-latest
             target: aarch64-apple-darwin
             archive: tar.gz
-            bin: weonc
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
-            bin: weonc.exe
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -51,19 +46,26 @@ jobs:
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          tar -C target/${{ matrix.target }}/release -czf "dist/weonc-${{ matrix.target }}.tar.gz" "${{ matrix.bin }}"
+          mkdir -p dist legacy
+          tar -C target/${{ matrix.target }}/release -czf "dist/wec-${{ matrix.target }}.tar.gz" wec
+          # `weonc update` of version 1.x looks for archives with the old name.
+          cp target/${{ matrix.target }}/release/wec legacy/weonc
+          tar -C legacy -czf "dist/weonc-${{ matrix.target }}.tar.gz" weonc
 
       - name: Package (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path "target\${{ matrix.target }}\release\${{ matrix.bin }}" -DestinationPath "dist\weonc-${{ matrix.target }}.zip" -Force
+          New-Item -ItemType Directory -Force -Path legacy | Out-Null
+          Compress-Archive -Path "target\${{ matrix.target }}\release\wec.exe" -DestinationPath "dist\wec-${{ matrix.target }}.zip" -Force
+          # `weonc update` of version 1.x looks for archives with the old name.
+          Copy-Item "target\${{ matrix.target }}\release\wec.exe" "legacy\weonc.exe"
+          Compress-Archive -Path "legacy\weonc.exe" -DestinationPath "dist\weonc-${{ matrix.target }}.zip" -Force
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: weonc-${{ matrix.target }}
+          name: wec-${{ matrix.target }}
           path: dist/*
 
   publish:
@@ -80,7 +82,7 @@ jobs:
 
       - name: Generate SHA-256 checksums
         working-directory: artifacts
-        run: sha256sum weonc-* > checksums.txt
+        run: sha256sum wec-* weonc-* > checksums.txt
 
       - name: Create Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2

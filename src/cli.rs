@@ -180,26 +180,36 @@ pub struct CreateArgs {
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "weonc",
+    name = "wec",
     version,
-    about = "Weond CLI: manage deployments, projects, and logs from your terminal",
-    long_about = "Official Weond CLI for deploying GitHub projects, opening temporary Weond Gate previews, managing workspaces, environment variables, custom domains, cron jobs, plugins, and runtime settings, and streaming build or runtime logs."
+    about = "Deploy projects and run your whole Weond account from the terminal"
 )]
 pub struct Cli {
-    /// Control plane API base URL (https:// required for remote hosts)
-    #[arg(long, global = true, env = "WEOND_API_URL", default_value = DEFAULT_API_BASE_URL)]
+    /// Other API address
+    #[arg(long, global = true, help_heading = "Global options", env = "WEOND_API_URL", default_value = DEFAULT_API_BASE_URL)]
     pub api: String,
 
-    /// Personal Access Token or API bearer token (overrides stored credentials without saving to disk)
-    #[arg(long, global = true, env = "WEOND_TOKEN", hide_env_values = true, value_parser = parse_zeroizing_string)]
+    /// Access token for this command. WEOND_TOKEN is safer
+    #[arg(long, global = true, help_heading = "Global options", env = "WEOND_TOKEN", hide_env_values = true, value_parser = parse_zeroizing_string)]
     pub token: Option<Zeroizing<String>>,
 
-    /// Output machine-readable JSON instead of human-formatted text
-    #[arg(long, global = true, default_value_t = false)]
+    /// Answer as JSON
+    #[arg(
+        long,
+        global = true,
+        help_heading = "Global options",
+        default_value_t = false
+    )]
     pub json: bool,
 
-    /// Enable verbose diagnostic output
-    #[arg(short, long, global = true, default_value_t = false)]
+    /// Show requests
+    #[arg(
+        short,
+        long,
+        global = true,
+        help_heading = "Global options",
+        default_value_t = false
+    )]
     pub verbose: bool,
 
     #[command(subcommand)]
@@ -208,41 +218,41 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Connect your Weond account via Device Code Flow, --token, or --token-stdin
+    /// Sign in with your browser, or with an access token
     Connect {
         /// Read Personal Access Token from standard input and save after validation
         #[arg(long, default_value_t = false)]
         token_stdin: bool,
     },
 
-    /// Show the currently connected account
+    /// Show the account you are signed in with
     Whoami,
 
-    /// Interactively select a GitHub repository, auto-detect framework settings, and deploy a new project
+    /// Pick a repository and deploy it as a new project
     Create(CreateArgs),
 
-    /// Initialize and deploy a new Weond project (alias for 'weonc create')
+    /// The same as 'wec create'
     Init(CreateArgs),
 
-    /// Manage workspaces and set the default workspace
+    /// Create, switch and manage workspaces
     Workspaces {
         #[command(subcommand)]
         command: Option<WorkspacesCommand>,
     },
 
-    /// Manage workspace projects
+    /// List, create, move and delete projects
     Projects {
         #[command(subcommand)]
         command: ProjectsCommand,
     },
 
-    /// Link the current directory to a Weond project (.weond/project.json)
+    /// Link this folder to a project, so other commands need no --project
     Link {
         /// Project slug to link
         slug: String,
     },
 
-    /// Trigger a deployment for a project (uses linked project if slug is omitted)
+    /// Deploy a project
     Deploy {
         /// Project slug to deploy (defaults to linked project in .weond/project.json)
         slug: Option<String>,
@@ -250,9 +260,13 @@ pub enum Command {
         /// Git branch to deploy (defaults to the project's production branch)
         #[arg(short, long)]
         branch: Option<String>,
+
+        /// Show the build log and wait until the deployment is live. A failed build ends with exit code 1
+        #[arg(long, default_value_t = false)]
+        wait: bool,
     },
 
-    /// Roll back to a previous deployment or promote a completed deployment to production
+    /// Go back to an earlier deployment
     Rollback {
         /// Optional completed deployment ID to promote (omit to roll back the latest faulty deployment)
         deployment_id: Option<String>,
@@ -262,7 +276,7 @@ pub enum Command {
         project: Option<String>,
     },
 
-    /// Run a local development proxy with pulled environment variables and weond.json routing
+    /// Run your app locally with the variables and routes of the project
     Dev {
         /// Project slug (defaults to linked project in .weond/project.json)
         #[arg(short, long)]
@@ -295,50 +309,50 @@ pub enum Command {
         no_pull: bool,
     },
 
-    /// Manage project environment variables
+    /// Set, pull, import and restore environment variables
     Env {
         #[command(subcommand)]
         command: EnvCommand,
     },
 
-    /// Manage custom domains
+    /// Add, verify and remove domains
     Domains {
         #[command(subcommand)]
         command: DomainsCommand,
     },
 
-    /// Manage scheduled 5-field UTC cron jobs
+    /// Call a path of your app on a schedule
     Crons {
         #[command(subcommand)]
         command: CronsCommand,
     },
 
-    /// Manage always-on portless background workers
+    /// Run processes in the background without a port
     Workers {
         #[command(subcommand)]
         command: WorkersCommand,
     },
 
-    /// View or update project runtime and container settings
+    /// Build, preview, image and runtime settings
     Settings {
         #[command(subcommand)]
         command: SettingsCommand,
     },
 
-    /// View or update edge region policy (global, eu, us)
+    /// Choose where a project runs: global, eu or us
     Region {
         #[command(subcommand)]
         command: RegionCommand,
     },
 
-    /// Show workspace subscription plan, credits, quotas, and cycle metering
+    /// Show the plan, credit and what was used this month
     Usage {
         /// Workspace ID or slug (defaults to saved CLI workspace or primary workspace)
         #[arg(short, long)]
         workspace: Option<String>,
     },
 
-    /// Show edge traffic analytics, latency, error rate, and 90-day uptime for a project
+    /// Show visits, speed, errors, bots and uptime
     Analytics {
         /// Project slug or ID (defaults to linked project)
         project: Option<String>,
@@ -348,19 +362,19 @@ pub enum Command {
         window: AnalyticsWindow,
     },
 
-    /// Manage shared workspace environment variable groups
+    /// Share environment variables between projects
     EnvGroups {
         #[command(subcommand)]
         command: EnvGroupsCommand,
     },
 
-    /// Inspect workspace plugins, active connections, and project bindings
+    /// Connect databases and other services
     Plugins {
         #[command(subcommand)]
         command: Option<PluginsCommand>,
     },
 
-    /// View or stream deployment build or runtime logs (accepts deployment ID or project slug)
+    /// Show or follow build and runtime logs
     Logs {
         /// Deployment ID or project slug to inspect
         target: String,
@@ -382,7 +396,7 @@ pub enum Command {
         limit: u16,
     },
 
-    /// Open or manage authenticated temporary HTTPS preview Gates (e.g. 'weonc gate localhost:5173')
+    /// Give a local server a temporary https:// address
     #[command(args_conflicts_with_subcommands = true)]
     Gate {
         /// Local target to expose: 'localhost:5173', '127.0.0.1:3000', '[::1]:5173', 'http://localhost:5173', or just a port like '3000'
@@ -404,7 +418,42 @@ pub enum Command {
         command: Option<GateCommand>,
     },
 
-    /// Check for a newer weonc CLI release and update the local binary in place
+    /// Send any request to the Weond API
+    Api {
+        /// HTTP method: GET, POST, PUT, PATCH or DELETE
+        method: String,
+        /// Path that starts with /api/ or /req
+        path: String,
+        /// JSON body. Use @file to read a file or - to read standard input
+        #[arg(short, long)]
+        data: Option<String>,
+    },
+
+    /// Open the live site of a project in the browser
+    Open {
+        /// Project slug (defaults to the linked project)
+        project: Option<String>,
+        /// Open the dashboard page of the project instead
+        #[arg(long, default_value_t = false)]
+        dashboard: bool,
+    },
+
+    /// Connect Claude, Cursor, Codex and other AI agents to Weond
+    Mcp {
+        /// claude, codex, cursor, gemini, vscode, windsurf or json
+        client: Option<String>,
+    },
+
+    /// List every command. With --json for scripts and AI agents
+    Commands,
+
+    /// Print a completion script for your shell
+    Completions {
+        #[arg(value_enum)]
+        shell: clap_complete::Shell,
+    },
+
+    /// Update wec to the latest release
     Update {
         /// Only check if a newer version is available without installing
         #[arg(long, default_value_t = false)]
@@ -415,7 +464,7 @@ pub enum Command {
         force: bool,
     },
 
-    /// Revoke the current CLI session and delete local credentials
+    /// Sign out and delete the stored session
     Disconnect,
 }
 
@@ -631,7 +680,7 @@ pub enum DomainsCommand {
     },
     /// Trigger DNS and TLS verification for a domain ID
     Verify {
-        /// Domain ID returned by 'weonc domains list' or 'weonc domains add'
+        /// Domain ID returned by 'wec domains list' or 'wec domains add'
         domain_id: String,
     },
     /// Update domain routing, branch pinning, or redirect target
@@ -814,13 +863,13 @@ mod tests {
 
     #[test]
     fn parses_global_token_json_and_connect_token_stdin() {
-        let cli = Cli::try_parse_from(["weonc", "--json", "--token", "pat_abc", "whoami"]).unwrap();
+        let cli = Cli::try_parse_from(["wec", "--json", "--token", "pat_abc", "whoami"]).unwrap();
         assert!(cli.json);
         assert_eq!(cli.token.as_deref().map(String::as_str), Some("pat_abc"));
         assert!(matches!(cli.command, Command::Whoami));
 
         let connect_tok =
-            Cli::try_parse_from(["weonc", "connect", "--token", "pat_save_123"]).unwrap();
+            Cli::try_parse_from(["wec", "connect", "--token", "pat_save_123"]).unwrap();
         assert_eq!(
             connect_tok.token.as_deref().map(String::as_str),
             Some("pat_save_123")
@@ -830,7 +879,7 @@ mod tests {
             Command::Connect { token_stdin: false }
         ));
 
-        let connect_stdin = Cli::try_parse_from(["weonc", "connect", "--token-stdin"]).unwrap();
+        let connect_stdin = Cli::try_parse_from(["wec", "connect", "--token-stdin"]).unwrap();
         assert!(matches!(
             connect_stdin.command,
             Command::Connect { token_stdin: true }
@@ -839,18 +888,18 @@ mod tests {
 
     #[test]
     fn parses_new_subcommands_and_flags() {
-        let dep =
-            Cli::try_parse_from(["weonc", "deploy", "my-app", "--branch", "staging"]).unwrap();
+        let dep = Cli::try_parse_from(["wec", "deploy", "my-app", "--branch", "staging"]).unwrap();
         assert!(matches!(
             dep.command,
             Command::Deploy {
                 slug: Some(_),
-                branch: Some(_)
+                branch: Some(_),
+                wait: false
             }
         ));
 
         let rt_logs = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "logs",
             "my-app",
             "--runtime",
@@ -869,15 +918,15 @@ mod tests {
             }
         ));
 
-        assert!(Cli::try_parse_from(["weonc", "crons", "list", "-p", "my-app"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "crons", "list", "-p", "my-app"]).is_ok());
         assert!(
-            Cli::try_parse_from(["weonc", "crons", "add", "nightly", "0 0 * * *", "/api/cron"])
+            Cli::try_parse_from(["wec", "crons", "add", "nightly", "0 0 * * *", "/api/cron"])
                 .is_ok()
         );
-        assert!(Cli::try_parse_from(["weonc", "domains", "rm", "dom-1"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "domains", "rm", "dom-1"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "weonc",
+                "wec",
                 "domains",
                 "update",
                 "dom-1",
@@ -886,10 +935,10 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["weonc", "workers", "status", "-p", "my-worker"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "workers", "status", "-p", "my-worker"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "weonc",
+                "wec",
                 "settings",
                 "set",
                 "-p",
@@ -901,48 +950,38 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["weonc", "region", "set", "eu", "-p", "my-app"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "update", "--check"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "region", "set", "eu", "-p", "my-app"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "update", "--check"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "create", "--repo", "acme/web", "--no-wait"]).is_ok());
         assert!(
-            Cli::try_parse_from(["weonc", "create", "--repo", "acme/web", "--no-wait"]).is_ok()
-        );
-        assert!(
-            Cli::try_parse_from([
-                "weonc",
-                "init",
-                "--repo",
-                "acme/api",
-                "--mode",
-                "containers"
-            ])
-            .is_ok()
-        );
-        assert!(
-            Cli::try_parse_from(["weonc", "projects", "create", "--repo", "acme/worker"]).is_ok()
-        );
-        assert!(Cli::try_parse_from(["weonc", "projects", "delete", "my-app", "--yes"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "workspaces", "list"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "workspaces", "use", "acme"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "usage", "--workspace", "acme"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "analytics", "my-app", "--window", "7d"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "env-groups", "list"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "env-groups", "get", "shared"]).is_ok());
-        assert!(
-            Cli::try_parse_from(["weonc", "env-groups", "link", "shared", "-p", "my-app"]).is_ok()
-        );
-        assert!(
-            Cli::try_parse_from(["weonc", "env-groups", "unlink", "shared", "-p", "my-app"])
+            Cli::try_parse_from(["wec", "init", "--repo", "acme/api", "--mode", "containers"])
                 .is_ok()
         );
-        assert!(Cli::try_parse_from(["weonc", "plugins", "list", "-p", "my-app"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "3000"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "localhost:5173"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "http://localhost:5173"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "127.0.0.1:8080"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "[::1]:5173"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["wec", "projects", "create", "--repo", "acme/worker"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "projects", "delete", "my-app", "--yes"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "workspaces", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "workspaces", "use", "acme"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "usage", "--workspace", "acme"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "analytics", "my-app", "--window", "7d"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "env-groups", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "env-groups", "get", "shared"]).is_ok());
+        assert!(
+            Cli::try_parse_from(["wec", "env-groups", "link", "shared", "-p", "my-app"]).is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["wec", "env-groups", "unlink", "shared", "-p", "my-app"]).is_ok()
+        );
+        assert!(Cli::try_parse_from(["wec", "plugins", "list", "-p", "my-app"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "3000"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "localhost:5173"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "http://localhost:5173"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "127.0.0.1:8080"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "[::1]:5173"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "weonc",
+                "wec",
                 "gate",
                 "open",
                 "8080",
@@ -953,16 +992,16 @@ mod tests {
             ])
             .is_ok()
         );
-        assert!(Cli::try_parse_from(["weonc", "gate", "list"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "usage"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "close", "gate_abc123"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "gate", "open", "3000", "--ttl", "10801"]).is_err());
+        assert!(Cli::try_parse_from(["wec", "gate", "list"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "usage"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "close", "gate_abc123"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "gate", "open", "3000", "--ttl", "10801"]).is_err());
     }
 
     #[test]
     fn parses_env_target_and_validates_logs_limit_bounds() {
         let env_set = Cli::try_parse_from([
-            "weonc", "env", "set", "API_KEY", "val", "-p", "my-app", "-e", "preview",
+            "wec", "env", "set", "API_KEY", "val", "-p", "my-app", "-e", "preview",
         ])
         .unwrap();
         match env_set.command {
@@ -985,16 +1024,16 @@ mod tests {
             other => panic!("unexpected parsed command: {other:?}"),
         }
 
-        assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "1"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "500"]).is_ok());
-        assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "0"]).is_err());
-        assert!(Cli::try_parse_from(["weonc", "logs", "dep-1", "-n", "501"]).is_err());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "1"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "500"]).is_ok());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "0"]).is_err());
+        assert!(Cli::try_parse_from(["wec", "logs", "dep-1", "-n", "501"]).is_err());
     }
 
     #[test]
     fn env_groups_link_and_unlink_reject_conflicting_project_args() {
         let link_conflict = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "env-groups",
             "link",
             "shared",
@@ -1009,7 +1048,7 @@ mod tests {
         );
 
         let unlink_conflict = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "env-groups",
             "unlink",
             "shared",
@@ -1024,7 +1063,7 @@ mod tests {
         );
 
         let link_pos =
-            Cli::try_parse_from(["weonc", "env-groups", "link", "shared", "proj-pos"]).unwrap();
+            Cli::try_parse_from(["wec", "env-groups", "link", "shared", "proj-pos"]).unwrap();
         assert!(matches!(
             link_pos.command,
             Command::EnvGroups {
@@ -1037,7 +1076,7 @@ mod tests {
         ));
 
         let unlink_flag =
-            Cli::try_parse_from(["weonc", "env-groups", "unlink", "shared", "-p", "proj-flag"])
+            Cli::try_parse_from(["wec", "env-groups", "unlink", "shared", "-p", "proj-flag"])
                 .unwrap();
         assert!(matches!(
             unlink_flag.command,
@@ -1053,7 +1092,7 @@ mod tests {
 
     #[test]
     fn parses_env_pull_dev_and_optional_rollback() {
-        let pull_default = Cli::try_parse_from(["weonc", "env", "pull"]).unwrap();
+        let pull_default = Cli::try_parse_from(["wec", "env", "pull"]).unwrap();
         assert!(matches!(
             pull_default.command,
             Command::Env {
@@ -1067,7 +1106,7 @@ mod tests {
         ));
 
         let pull_custom = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "env",
             "pull",
             ".env.preview",
@@ -1097,7 +1136,7 @@ mod tests {
         }
 
         let dev_cmd = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "dev",
             "-p",
             "my-app",
@@ -1130,7 +1169,7 @@ mod tests {
         }
 
         let dev_conflict = Cli::try_parse_from([
-            "weonc",
+            "wec",
             "dev",
             "--upstream",
             "127.0.0.1:5173",
@@ -1143,7 +1182,7 @@ mod tests {
             clap::error::ErrorKind::ArgumentConflict
         );
 
-        let rb_auto = Cli::try_parse_from(["weonc", "rollback", "-p", "my-app"]).unwrap();
+        let rb_auto = Cli::try_parse_from(["wec", "rollback", "-p", "my-app"]).unwrap();
         assert!(matches!(
             rb_auto.command,
             Command::Rollback {
@@ -1152,7 +1191,7 @@ mod tests {
             }
         ));
 
-        let rb_explicit = Cli::try_parse_from(["weonc", "rollback", "dep-99"]).unwrap();
+        let rb_explicit = Cli::try_parse_from(["wec", "rollback", "dep-99"]).unwrap();
         assert!(matches!(
             rb_explicit.command,
             Command::Rollback {

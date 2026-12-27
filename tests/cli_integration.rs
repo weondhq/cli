@@ -132,8 +132,8 @@ fn read_http_request(stream: &mut std::net::TcpStream) -> CapturedRequest {
     }
 }
 
-fn weonc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_weonc"));
+fn wec_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_wec"));
     cmd.current_dir(cwd)
         .env_remove("WEOND_TOKEN")
         .env_remove("WEOND_API_URL")
@@ -145,14 +145,14 @@ fn weonc_cmd(config_dir: &std::path::Path, cwd: &std::path::Path) -> Command {
 #[test]
 fn cli_version_outputs_1_4_1() {
     let tmp = tempdir().unwrap();
-    let out = weonc_cmd(tmp.path(), tmp.path())
+    let out = wec_cmd(tmp.path(), tmp.path())
         .arg("--version")
         .output()
         .unwrap();
     assert!(out.status.success());
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
-        format!("weonc {}", env!("CARGO_PKG_VERSION"))
+        format!("wec {}", env!("CARGO_PKG_VERSION"))
     );
 }
 
@@ -193,8 +193,8 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
     }
     });
 
-    // 1. `weonc connect --token` validates via GET /req/auth/me and saves token.json.
-    let conn = weonc_cmd(&cfg_dir, &work_dir)
+    // 1. `wec connect --token` validates via GET /req/auth/me and saves token.json.
+    let conn = wec_cmd(&cfg_dir, &work_dir)
         .args([
             "--api",
             &server.base_url,
@@ -213,7 +213,7 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
     assert!(token_path.exists());
 
     // 2. `WEOND_TOKEN` overrides token.json without overwriting it.
-    let whoami_env = weonc_cmd(&cfg_dir, &work_dir)
+    let whoami_env = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_env_override_999")
         .args(["--api", &server.base_url, "whoami"])
         .output()
@@ -224,7 +224,7 @@ fn connect_token_saves_and_weond_token_overrides_without_persisting() {
     assert!(stdout_env.contains("API token"));
 
     // 3. Stored token remains intact and is used when WEOND_TOKEN is unset.
-    let whoami_file = weonc_cmd(&cfg_dir, &work_dir)
+    let whoami_file = wec_cmd(&cfg_dir, &work_dir)
         .args(["--api", &server.base_url, "whoami"])
         .output()
         .unwrap();
@@ -262,7 +262,7 @@ fn connect_token_stdin_rejects_401_without_writing_file() {
         )
     });
 
-    let mut child = weonc_cmd(&cfg_dir, tmp.path())
+    let mut child = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "connect", "--token-stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -451,7 +451,7 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
     });
 
     let run = |args: &[&str]| {
-        weonc_cmd(&cfg_dir, &work_dir)
+        wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_ci_token")
             .arg("--api")
             .arg(&server.base_url)
@@ -554,7 +554,7 @@ fn logs_empty_and_follow_403_and_disconnect_revocation() {
         _ => unreachable!(),
     });
 
-    let empty = weonc_cmd(&cfg_dir, tmp.path())
+    let empty = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "logs", "dep-empty"])
         .output()
         .unwrap();
@@ -564,14 +564,14 @@ fn logs_empty_and_follow_403_and_disconnect_revocation() {
             .contains("No logs found for deployment 'dep-empty'.")
     );
 
-    let follow_err = weonc_cmd(&cfg_dir, tmp.path())
+    let follow_err = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "logs", "dep-empty", "--follow"])
         .output()
         .unwrap();
     assert!(!follow_err.status.success());
     assert!(String::from_utf8_lossy(&follow_err.stderr).contains("HTTP 403"));
 
-    let disc = weonc_cmd(&cfg_dir, tmp.path())
+    let disc = wec_cmd(&cfg_dir, tmp.path())
         .args(["--api", &server.base_url, "disconnect"])
         .output()
         .unwrap();
@@ -600,7 +600,7 @@ fn cli_flag_token_warns_on_stderr_and_atomic_save_leaves_no_temp_files() {
     });
 
     // Passing --token on CLI argv warns on stderr and atomically writes token.json with no leftover .tmp files.
-    let cli_flag_out = weonc_cmd(&cfg_dir, &work_dir)
+    let cli_flag_out = wec_cmd(&cfg_dir, &work_dir)
         .args([
             "--api",
             &server.base_url,
@@ -617,15 +617,15 @@ fn cli_flag_token_warns_on_stderr_and_atomic_save_leaves_no_temp_files() {
         "expected stderr warning when --token passed on argv, got: {flag_stderr}"
     );
 
-    let weonc_dir = cfg_dir.join("weonc");
-    let entries: Vec<String> = std::fs::read_dir(&weonc_dir)
+    let wec_dir = cfg_dir.join("weonc");
+    let entries: Vec<String> = std::fs::read_dir(&wec_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
         .collect();
     assert_eq!(entries, vec!["token.json".to_string()]);
 
     // Using WEOND_TOKEN env var does NOT emit the argv exposure warning.
-    let env_out = weonc_cmd(&cfg_dir, &work_dir)
+    let env_out = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_env_safe_secret")
         .args(["--api", &server.base_url, "whoami"])
         .output()
@@ -646,21 +646,21 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
     std::fs::create_dir_all(&cfg_dir).unwrap();
     std::fs::create_dir_all(&work_dir).unwrap();
 
-    // 1. Test `weonc update --check --json` against a local mock release server.
+    // 1. Test `wec update --check --json` against a local mock release server.
     let update_server = spawn_mock_server(1, |_idx, _req| {
         (
             200,
             json!({
-                "tag_name": "v1.5.0",
-                "html_url": "https://github.com/weondhq/cli/releases/tag/v1.5.0",
+                "tag_name": "v9.5.0",
+                "html_url": "https://github.com/weondhq/cli/releases/tag/v9.5.0",
                 "assets": []
             })
             .to_string(),
         )
     });
-    let upd = weonc_cmd(&cfg_dir, &work_dir)
-        .env("WEONC_UPDATE_URL", &update_server.base_url)
-        .env("WEONC_ALLOW_INSECURE_TEST_UPDATE", "1")
+    let upd = wec_cmd(&cfg_dir, &work_dir)
+        .env("WEC_UPDATE_URL", &update_server.base_url)
+        .env("WEC_ALLOW_INSECURE_TEST_UPDATE", "1")
         .args(["--json", "update", "--check"])
         .output()
         .unwrap();
@@ -670,7 +670,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         String::from_utf8_lossy(&upd.stderr)
     );
     let upd_json: serde_json::Value = serde_json::from_slice(&upd.stdout).unwrap();
-    assert_eq!(upd_json["latestVersion"], "1.5.0");
+    assert_eq!(upd_json["latestVersion"], "9.5.0");
     assert_eq!(upd_json["updateAvailable"], true);
     assert_eq!(upd_json["updated"], false);
 
@@ -786,7 +786,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
     }
     });
 
-    let dep = weonc_cmd(&cfg_dir, &work_dir)
+    let dep = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -804,7 +804,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
     assert_eq!(dep_json["deploymentId"], "dep-branch-1");
     assert_eq!(dep_json["branch"], "staging");
 
-    let follow_done = weonc_cmd(&cfg_dir, &work_dir)
+    let follow_done = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -821,7 +821,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
             .contains("Deployment finished with status 'ready'")
     );
 
-    let rt_logs = weonc_cmd(&cfg_dir, &work_dir)
+    let rt_logs = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -837,7 +837,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
     let rt_json: serde_json::Value = serde_json::from_slice(&rt_logs.stdout).unwrap();
     assert_eq!(rt_json["logs"][0]["message"], "server listening");
 
-    let crons = weonc_cmd(&cfg_dir, &work_dir)
+    let crons = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -854,7 +854,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
     let crons_json: serde_json::Value = serde_json::from_slice(&crons.stdout).unwrap();
     assert_eq!(crons_json["cronJobs"][0]["name"], "nightly");
 
-    let dom_upd = weonc_cmd(&cfg_dir, &work_dir)
+    let dom_upd = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -870,7 +870,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         .unwrap();
     assert!(dom_upd.status.success());
 
-    let dom_rm = weonc_cmd(&cfg_dir, &work_dir)
+    let dom_rm = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -884,7 +884,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         .unwrap();
     assert!(dom_rm.status.success());
 
-    let reg = weonc_cmd(&cfg_dir, &work_dir)
+    let reg = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -900,7 +900,7 @@ fn new_cli_commands_json_output_and_update_check_work_end_to_end() {
         .unwrap();
     assert!(reg.status.success());
 
-    let set = weonc_cmd(&cfg_dir, &work_dir)
+    let set = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_test_123")
         .args([
             "--api",
@@ -1078,7 +1078,7 @@ fn create_flow_auto_inspects_checks_slug_links_git_dir_and_streams_logs() {
         _ => unreachable!(),
     });
 
-    let out = weonc_cmd(&cfg_dir, &work_dir)
+    let out = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_create_123")
         .args([
             "--api",
@@ -1094,7 +1094,7 @@ fn create_flow_auto_inspects_checks_slug_links_git_dir_and_streams_logs() {
 
     assert!(
         out.status.success(),
-        "weonc create failed: {}",
+        "wec create failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -1133,7 +1133,7 @@ fn create_without_github_connection_prints_actionable_settings_message() {
         )
     });
 
-    let out = weonc_cmd(&cfg_dir, tmp.path())
+    let out = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_valid_user")
         .args(["--api", &server.base_url, "init"])
         .output()
@@ -1364,7 +1364,7 @@ fn workspaces_usage_analytics_env_groups_plugins_and_projects_delete_flow() {
     });
 
     let run = |args: &[&str]| {
-        weonc_cmd(&cfg_dir, &work_dir)
+        wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_parity_test")
             .arg("--api")
             .arg(&server.base_url)
@@ -1428,7 +1428,7 @@ fn audit_whoami_connect_json_and_update_force_requires_checksums() {
     let tmp = tempdir().unwrap();
     let cfg_dir = tmp.path().join("cfg");
     std::fs::create_dir_all(&cfg_dir).unwrap();
-    let bin = env!("CARGO_BIN_EXE_weonc");
+    let bin = env!("CARGO_BIN_EXE_wec");
 
     // 1. whoami --json when not connected emits structured JSON
     let out_unauth = Command::new(bin)
@@ -1498,7 +1498,7 @@ fn audit_whoami_connect_json_and_update_force_requires_checksums() {
         "windows" => ("pc-windows-msvc", "zip"),
         _ => ("unknown-linux-gnu", "tar.gz"),
     };
-    let archive_name = format!("weonc-{arch}-{os_part}.{ext}");
+    let archive_name = format!("wec-{arch}-{os_part}.{ext}");
     let update_server = spawn_mock_server(2, move |idx, req| match idx {
         0 => {
             assert_eq!(req.path, "/releases/latest");
@@ -1524,10 +1524,10 @@ fn audit_whoami_connect_json_and_update_force_requires_checksums() {
     let upd_out = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env(
-            "WEONC_UPDATE_URL",
+            "WEC_UPDATE_URL",
             format!("{}/releases/latest", update_server.base_url),
         )
-        .env("WEONC_ALLOW_INSECURE_TEST_UPDATE", "1")
+        .env("WEC_ALLOW_INSECURE_TEST_UPDATE", "1")
         .args(["update", "--force"])
         .output()
         .unwrap();
@@ -1546,7 +1546,7 @@ fn audit_whoami_connect_json_and_update_force_requires_checksums() {
 fn gate_commands_forward_loopback_and_block_non_loopback() {
     let tmp = tempdir().unwrap();
     let cfg_dir = tmp.path().join("cfg");
-    let bin = env!("CARGO_BIN_EXE_weonc");
+    let bin = env!("CARGO_BIN_EXE_wec");
 
     // 1. Non-loopback host MUST be refused before making any network calls (SSRF guard).
     let bad_host = Command::new(bin)
@@ -1737,7 +1737,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
         _ => unreachable!(),
     });
 
-    // Run `weonc gate localhost:<port> --json` and verify connect token is NOT leaked in stdout JSON.
+    // Run `wec gate localhost:<port> --json` and verify connect token is NOT leaked in stdout JSON.
     let open_out = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env("WEOND_TOKEN", "weond_pat_test_123")
@@ -1752,7 +1752,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
         .unwrap();
     assert!(
         open_out.status.success(),
-        "weonc gate failed: stderr={}",
+        "wec gate failed: stderr={}",
         String::from_utf8_lossy(&open_out.stderr)
     );
     let open_stdout = String::from_utf8_lossy(&open_out.stdout);
@@ -1764,7 +1764,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
     assert_eq!(open_json["gate"]["slug"], "amber-cedar-falcon");
     assert_eq!(open_json["usage"]["limit"], 20);
 
-    // Run `weonc gate usage --json`.
+    // Run `wec gate usage --json`.
     let usage_out = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env("WEOND_TOKEN", "weond_pat_test_123")
@@ -1776,7 +1776,7 @@ fn gate_commands_forward_loopback_and_block_non_loopback() {
     assert_eq!(usage_json["used"], 1);
     assert_eq!(usage_json["remaining"], 19);
 
-    // Run `weonc gate close gate_e2e_1 --json`.
+    // Run `wec gate close gate_e2e_1 --json`.
     let close_out = Command::new(bin)
         .env("XDG_CONFIG_HOME", &cfg_dir)
         .env("WEOND_TOKEN", "weond_pat_test_123")
@@ -1809,7 +1809,7 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
     let no_net_listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let no_net_addr = no_net_listener.local_addr().unwrap();
     no_net_listener.set_nonblocking(true).unwrap();
-    let bad_since = weonc_cmd(&cfg_dir, &work_dir)
+    let bad_since = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_logs_test_secret")
         .args([
             "--api",
@@ -2038,7 +2038,7 @@ fn logs_slug_catalog_fallback_runtime_int_id_follow_json_empty_and_since_guard()
     });
 
     let run = |args: &[&str]| {
-        weonc_cmd(&cfg_dir, &work_dir)
+        wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_logs_test_secret")
             .arg("--api")
             .arg(&server.base_url)
@@ -2179,7 +2179,7 @@ fn workers_catalog_fallback_status_enable_and_disable() {
     });
 
     let run = |args: &[&str]| {
-        weonc_cmd(&cfg_dir, tmp.path())
+        wec_cmd(&cfg_dir, tmp.path())
             .env("WEOND_TOKEN", "pat_worker_tok")
             .arg("--api")
             .arg(&server.base_url)
@@ -2271,7 +2271,7 @@ fn projects_delete_respects_default_workspace_id_when_slugs_collide() {
         _ => unreachable!(),
     });
 
-    let out = weonc_cmd(&cfg_dir, tmp.path())
+    let out = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_del_ws")
         .args([
             "--api",
@@ -2304,7 +2304,7 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
     let no_net = TcpListener::bind("127.0.0.1:0").unwrap();
     let no_net_addr = no_net.local_addr().unwrap();
     no_net.set_nonblocking(true).unwrap();
-    let bad_branch_eq = weonc_cmd(&cfg_dir, tmp.path())
+    let bad_branch_eq = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_dep_secret_123")
         .args([
             "--api",
@@ -2320,7 +2320,7 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
     assert!(bad_err.contains("cannot start with '-'"), "got: {bad_err}");
     assert!(!bad_err.contains("pat_dep_secret_123"));
 
-    let bad_branch_space = weonc_cmd(&cfg_dir, tmp.path())
+    let bad_branch_space = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_dep_secret_123")
         .args([
             "--api",
@@ -2377,7 +2377,7 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
     }
     });
 
-    let ok_uuid = weonc_cmd(&cfg_dir, tmp.path())
+    let ok_uuid = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_dep_secret_123")
         .args([
             "--api",
@@ -2397,7 +2397,7 @@ fn deploy_uuid_branch_guard_and_rest_error_normalization() {
     assert_eq!(ok_json["deploymentId"], "dep-uuid-99");
     assert_eq!(ok_json["project"], "uuid-app");
 
-    let html_err = weonc_cmd(&cfg_dir, tmp.path())
+    let html_err = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_dep_secret_123")
         .args(["--api", &server.base_url, "deploy", "uuid-app"])
         .output()
@@ -2508,7 +2508,7 @@ fn create_env_file_validations_modes_and_json_failure_output() {
     ];
 
     for case in offline_bad_cases {
-        let out = weonc_cmd(&cfg_dir, &work_dir)
+        let out = wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_create_secret")
             .arg("--api")
             .arg(&no_net_api)
@@ -2644,7 +2644,7 @@ fn create_env_file_validations_modes_and_json_failure_output() {
         if mode == "background_worker" {
             args.extend(["--port", "0"]);
         }
-        let out = weonc_cmd(&cfg_dir, &work_dir)
+        let out = wec_cmd(&cfg_dir, &work_dir)
             .env("WEOND_TOKEN", "pat_create_secret")
             .args(&args)
             .output()
@@ -2663,7 +2663,7 @@ fn create_env_file_validations_modes_and_json_failure_output() {
     }
 
     // Failed initial deployment with --json emits structured JSON on stdout AND exits 1
-    let fail_json_out = weonc_cmd(&cfg_dir, &work_dir)
+    let fail_json_out = wec_cmd(&cfg_dir, &work_dir)
         .env("WEOND_TOKEN", "pat_create_secret")
         .args([
             "--api",
@@ -2753,7 +2753,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
         vec!["crons", "add", "job", "* * * * *", "/bad path", "-p", "app"],
     ];
     for args in offline_cases {
-        let out = weonc_cmd(&cfg_dir, tmp.path())
+        let out = wec_cmd(&cfg_dir, tmp.path())
             .env("WEOND_TOKEN", "pat_edge_secret")
             .arg("--api")
             .arg(&no_net_api)
@@ -2842,7 +2842,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     });
 
     // settings set --port 0 allowed on background_worker
-    let ok_worker_port = weonc_cmd(&cfg_dir, tmp.path())
+    let ok_worker_port = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2863,7 +2863,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     );
 
     // settings set --port 0 rejected on containers
-    let bad_web_port = weonc_cmd(&cfg_dir, tmp.path())
+    let bad_web_port = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2881,7 +2881,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     assert!(String::from_utf8_lossy(&bad_web_port.stderr).contains("--port 0 is only valid"));
 
     // settings set --cf-mode background_worker auto-sets port 0
-    let auto_port = weonc_cmd(&cfg_dir, tmp.path())
+    let auto_port = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2906,7 +2906,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     assert_eq!(auto_json["applied"]["cfMode"], "background_worker");
 
     // env set --value-stdin: no argv warning, no secret leak
-    let mut stdin_child = weonc_cmd(&cfg_dir, tmp.path())
+    let mut stdin_child = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2939,7 +2939,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     assert!(!stdin_stderr.contains("stdin_secret_987"));
 
     // env set positional value: emits argv warning, never leaks value
-    let pos_out = weonc_cmd(&cfg_dir, tmp.path())
+    let pos_out = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2962,7 +2962,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
     assert!(!pos_stderr.contains("argv_secret_654"));
 
     // env-groups link workspace mismatch
-    let ws_mismatch = weonc_cmd(&cfg_dir, tmp.path())
+    let ws_mismatch = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_edge_secret")
         .args([
             "--api",
@@ -2982,7 +2982,7 @@ fn settings_env_env_groups_domains_and_crons_edge_cases() {
 
     // env-groups link & unlink missing named group
     for sub in ["link", "unlink"] {
-        let missing = weonc_cmd(&cfg_dir, tmp.path())
+        let missing = wec_cmd(&cfg_dir, tmp.path())
             .env("WEOND_TOKEN", "pat_edge_secret")
             .args([
                 "--api",
@@ -3053,7 +3053,7 @@ fn gate_rejects_malicious_callback_urls_strips_headers_escapes_query_and_uses_de
     });
 
     for _ in 0..2 {
-        let bad_open = weonc_cmd(&cfg_dir, tmp.path())
+        let bad_open = wec_cmd(&cfg_dir, tmp.path())
             .env("WEOND_TOKEN", "pat_gate_test_123")
             .args(["--api", &bad_gate_api.base_url, "gate", "3000"])
             .output()
@@ -3250,7 +3250,7 @@ fn gate_rejects_malicious_callback_urls_strips_headers_escapes_query_and_uses_de
         _ => unreachable!(),
     });
 
-    let open_out = weonc_cmd(&cfg_dir, tmp.path())
+    let open_out = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_gate_test_123")
         .args([
             "--api",
@@ -3277,14 +3277,14 @@ fn gate_rejects_malicious_callback_urls_strips_headers_escapes_query_and_uses_de
     ingress_handle.join().unwrap();
     assert!(respond_checked.load(std::sync::atomic::Ordering::SeqCst));
 
-    let list_ws = weonc_cmd(&cfg_dir, tmp.path())
+    let list_ws = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_gate_test_123")
         .args(["--api", &api_server.base_url, "--json", "gate", "list"])
         .output()
         .unwrap();
     assert!(list_ws.status.success());
 
-    let usage_ws = weonc_cmd(&cfg_dir, tmp.path())
+    let usage_ws = wec_cmd(&cfg_dir, tmp.path())
         .env("WEOND_TOKEN", "pat_gate_test_123")
         .args(["--api", &api_server.base_url, "--json", "gate", "usage"])
         .output()
@@ -3306,7 +3306,7 @@ fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args()
         "windows" => ("pc-windows-msvc", "zip"),
         _ => ("unknown-linux-gnu", "tar.gz"),
     };
-    let archive_name = format!("weonc-{arch}-{os_part}.{ext}");
+    let archive_name = format!("wec-{arch}-{os_part}.{ext}");
     let update_server = spawn_mock_server(2, move |idx, req| match idx {
         0 => {
             let host = req.header("host").unwrap();
@@ -3330,12 +3330,12 @@ fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args()
         _ => unreachable!(),
     });
 
-    let upd = weonc_cmd(&cfg_dir, tmp.path())
+    let upd = wec_cmd(&cfg_dir, tmp.path())
         .env(
-            "WEONC_UPDATE_URL",
+            "WEC_UPDATE_URL",
             format!("{}/releases/latest?secret=TOP", update_server.base_url),
         )
-        .env("WEONC_ALLOW_INSECURE_TEST_UPDATE", "1")
+        .env("WEC_ALLOW_INSECURE_TEST_UPDATE", "1")
         .args(["--verbose", "update", "--force"])
         .output()
         .unwrap();
@@ -3366,7 +3366,7 @@ fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args()
         (true, vec!["plugins", "list"]),
         (false, vec!["env-groups", "list"]),
     ] {
-        let mut cmd = weonc_cmd(&cfg_dir, tmp.path());
+        let mut cmd = wec_cmd(&cfg_dir, tmp.path());
         cmd.arg("--api").arg(&err_api.base_url).arg("--verbose");
         let needle = if use_flag {
             cmd.arg("--token").arg(secret_cli);
@@ -3399,7 +3399,7 @@ fn update_verbose_redacts_signed_urls_and_no_secret_leaks_and_invalid_cli_args()
         &["deploy", "--unknown-flag"],
     ];
     for inv in invalid_invocations {
-        let out = weonc_cmd(&cfg_dir, tmp.path())
+        let out = wec_cmd(&cfg_dir, tmp.path())
             .env("RUST_BACKTRACE", "1")
             .args(*inv)
             .output()
@@ -3477,7 +3477,7 @@ fn legacy_background_cf_mode_works_in_workers_and_settings() {
     });
 
     let run = |args: &[&str]| {
-        weonc_cmd(&cfg_dir, tmp.path())
+        wec_cmd(&cfg_dir, tmp.path())
             .env("WEOND_TOKEN", "pat_legacy_bg_test")
             .arg("--api")
             .arg(&server.base_url)
@@ -3518,4 +3518,188 @@ fn legacy_background_cf_mode_works_in_workers_and_settings() {
     );
     let set_stdout = String::from_utf8_lossy(&set_out.stdout);
     assert!(set_stdout.contains("port: 0"), "got:\n{set_stdout}");
+}
+
+#[test]
+fn closed_pipe_ends_quietly() {
+    let tmp = tempdir().unwrap();
+    let logs: Vec<_> = (0..500)
+        .map(|n| json!({ "stream": "stdout", "message": format!("{n} {}", "x".repeat(400)), "createdAt": "2026-01-01T00:00:00Z" }))
+        .collect();
+    let body = json!({ "data": { "logs": logs } }).to_string();
+    let server = spawn_mock_server(1, move |_, _| (200, body.clone()));
+    let mut child = wec_cmd(tmp.path(), tmp.path())
+        .args(["--api", &server.base_url, "logs", "dep-long"])
+        .env("WEOND_TOKEN", "tok")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(!String::from_utf8_lossy(&output.stderr).contains("panicked"));
+}
+
+fn stdout_json(out: &std::process::Output) -> Value {
+    assert!(
+        out.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn live_config_items_are_changed_by_store_name() {
+    let tmp = tempdir().unwrap();
+    let server = spawn_mock_server(3, |idx, req| match idx {
+        0 => (
+            200,
+            json!({"data": {"workspaces": [{"id": "ws_1", "slug": "acme", "name": "Acme"}]}})
+                .to_string(),
+        ),
+        1 => {
+            assert_eq!(req.path, "/api/workspaces/ws_1/config-stores");
+            (
+                200,
+                json!({"stores": [{"id": "cfg_9", "name": "Flags"}], "limit": 5}).to_string(),
+            )
+        }
+        _ => (
+            200,
+            json!({"store": {"id": "cfg_9"}, "items": {}}).to_string(),
+        ),
+    });
+    let out = wec_cmd(tmp.path(), tmp.path())
+        .args(["--api", &server.base_url, "--token", "t", "--json"])
+        .args(["config", "set", "flags", "greeting", "hello"])
+        .output()
+        .unwrap();
+    assert_eq!(stdout_json(&out)["store"]["id"], "cfg_9");
+    let calls = server.captured.lock().unwrap().clone();
+    assert_eq!(calls[2].method, "PATCH");
+    assert_eq!(
+        calls[2].path,
+        "/api/workspaces/ws_1/config-stores/cfg_9/items"
+    );
+    let body: Value = serde_json::from_str(&calls[2].body).unwrap();
+    assert_eq!(
+        body,
+        json!({"items": [{"operation": "upsert", "key": "greeting", "value": "hello"}]})
+    );
+}
+
+#[test]
+fn deleting_needs_yes_when_nobody_can_answer() {
+    let tmp = tempdir().unwrap();
+    let out = wec_cmd(tmp.path(), tmp.path())
+        .args(["--api", "http://127.0.0.1:9", "--token", "t", "--json"])
+        .args(["workspaces", "delete", "--workspace", "acme"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let err: Value = serde_json::from_slice(
+        out.stderr
+            .split(|b| *b == b'\n')
+            .rfind(|l| l.starts_with(b"{"))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(err["error"]["message"].as_str().unwrap().contains("--yes"));
+}
+
+#[test]
+fn deployments_of_a_project_come_from_its_own_workspace() {
+    let tmp = tempdir().unwrap();
+    let server = spawn_mock_server(2, |idx, _| {
+        if idx == 0 {
+            (
+                200,
+                json!({"data": {"projects": [{"id": "p1", "slug": "shop", "workspaceId": "ws_2"}]}})
+                    .to_string(),
+            )
+        } else {
+            (200, json!({"data": {"catalog": {"projects": [
+                {"id": "p0", "deployments": []},
+                {"id": "p1", "deployments": [{"id": "d1", "status": "ready", "gitRef": "main", "createdAt": "2026-12-27T10:00:00Z"}]}
+            ]}}}).to_string())
+        }
+    });
+    let out = wec_cmd(tmp.path(), tmp.path())
+        .args(["--api", &server.base_url, "--token", "t"])
+        .args(["deployments", "list", "-p", "shop"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success());
+    assert!(text.starts_with("ID"), "{text}");
+    assert!(
+        text.contains("d1") && text.contains("2026-12-27 10:00 UTC"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{1b}'), "no colors in a pipe");
+    let calls = server.captured.lock().unwrap().clone();
+    let body: Value = serde_json::from_str(&calls[1].body).unwrap();
+    assert_eq!(body["operationName"], "WorkspaceCatalog");
+    assert_eq!(body["variables"], json!({"workspaceId": "ws_2"}));
+}
+
+#[test]
+fn an_expired_session_ends_with_its_own_exit_code() {
+    let tmp = tempdir().unwrap();
+    let server = spawn_mock_server(1, |_, _| {
+        (
+            401,
+            json!({"error": {"code": "unauthorized", "message": "Sign in."}}).to_string(),
+        )
+    });
+    let out = wec_cmd(tmp.path(), tmp.path())
+        .args([
+            "--api",
+            &server.base_url,
+            "--token",
+            "t",
+            "templates",
+            "list",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(3));
+}
+
+#[test]
+fn settings_without_a_change_are_refused_before_saving() {
+    let tmp = tempdir().unwrap();
+    let server = spawn_mock_server(1, |_, _| {
+        (
+            200,
+            json!({"data": {"projects": [{"id": "p1", "slug": "shop", "workspaceId": "ws_2"}]}})
+                .to_string(),
+        )
+    });
+    let out = wec_cmd(tmp.path(), tmp.path())
+        .args(["--api", &server.base_url, "--token", "t"])
+        .args(["firewall", "set", "-p", "shop"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nothing to change"));
+}
+
+#[test]
+fn the_old_name_installs_the_new_one_next_to_it() {
+    let tmp = tempdir().unwrap();
+    let old = tmp
+        .path()
+        .join(if cfg!(windows) { "weonc.exe" } else { "weonc" });
+    let new = tmp
+        .path()
+        .join(if cfg!(windows) { "wec.exe" } else { "wec" });
+    std::fs::copy(env!("CARGO_BIN_EXE_wec"), &old).unwrap();
+    let out = Command::new(&old).arg("--version").output().unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("now called wec"));
+    assert!(new.exists());
 }

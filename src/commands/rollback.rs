@@ -132,7 +132,7 @@ pub fn run(ctx: &Context, deployment_id: Option<&str>, project_slug: Option<&str
             let body = read_bounded_body(resp)?;
             if status == StatusCode::UNAUTHORIZED {
                 bail!(
-                    "session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN"
+                    "session token is invalid or expired; run 'wec connect' or check WEOND_TOKEN"
                 );
             }
             if !status.is_success() {

@@ -26,7 +26,7 @@ pub fn run_list(ctx: &Context) -> Result<()> {
 
     if workers.is_empty() {
         println!(
-            "No background_worker services found. Enable one with 'weonc workers enable -p <slug>'."
+            "No background_worker services found. Enable one with 'wec workers enable -p <slug>'."
         );
         return Ok(());
     }
@@ -193,7 +193,7 @@ pub fn run_enable(
         sanitize_terminal_text(&project.slug)
     );
     println!(
-        "Trigger a deployment to apply: weonc deploy {}",
+        "Trigger a deployment to apply: wec deploy {}",
         sanitize_terminal_text(&project.slug)
     );
     Ok(())

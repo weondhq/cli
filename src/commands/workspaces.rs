@@ -75,7 +75,7 @@ pub fn resolve_workspace(
             return Ok(found.clone());
         }
         bail!(
-            "workspace '{}' not found; run 'weonc workspaces list' to see accessible workspaces",
+            "workspace '{}' not found; run 'wec workspaces list' to see accessible workspaces",
             sanitize_terminal_text(target)
         );
     }
@@ -158,48 +158,13 @@ pub fn run_list(ctx: &Context) -> Result<()> {
                 sanitize_terminal_text(&w.slug),
                 sanitize_terminal_text(&w.name),
                 sanitize_terminal_text(&w.role),
-                format!("{}/{}", w.project_count, w.max_projects),
+                project_quota(w.project_count, w.max_projects),
             ]
         })
         .collect();
 
-    let mut widths = headers.map(str::len);
-    for row in &rows {
-        for (i, cell) in row.iter().enumerate() {
-            widths[i] = widths[i].max(cell.chars().count());
-        }
-    }
-
-    println!(
-        "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}",
-        headers[0],
-        headers[1],
-        headers[2],
-        headers[3],
-        headers[4],
-        headers[5],
-        w0 = widths[0],
-        w1 = widths[1],
-        w2 = widths[2],
-        w3 = widths[3],
-        w4 = widths[4],
-    );
-    for row in &rows {
-        println!(
-            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {}",
-            row[0],
-            row[1],
-            row[2],
-            row[3],
-            row[4],
-            row[5],
-            w0 = widths[0],
-            w1 = widths[1],
-            w2 = widths[2],
-            w3 = widths[3],
-            w4 = widths[4],
-        );
-    }
+    let rows: Vec<Vec<String>> = rows.into_iter().map(Vec::from).collect();
+    crate::ui::table(&headers, &rows);
 
     Ok(())
 }
@@ -213,7 +178,7 @@ pub fn run_use(ctx: &Context, target: &str) -> Result<()> {
     let workspaces = fetch_workspaces(ctx, auth.access_token.as_str())?;
     let Some(chosen) = match_workspace(&workspaces, trimmed) else {
         bail!(
-            "workspace '{}' not found; run 'weonc workspaces list' to see accessible workspaces",
+            "workspace '{}' not found; run 'wec workspaces list' to see accessible workspaces",
             sanitize_terminal_text(trimmed)
         );
     };
@@ -239,4 +204,12 @@ pub fn run_use(ctx: &Context, target: &str) -> Result<()> {
         sanitize_terminal_text(&chosen.id)
     );
     Ok(())
+}
+
+/// Plans without a project limit send zero or a negative maximum.
+fn project_quota(count: i64, max: i64) -> String {
+    if max <= 0 {
+        return format!("{count} (unlimited)");
+    }
+    format!("{count}/{max}")
 }

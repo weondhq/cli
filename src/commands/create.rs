@@ -282,7 +282,7 @@ fn resolve_available_slug(
         let status = resp.status();
         let body = read_bounded_body(resp)?;
         if status == StatusCode::UNAUTHORIZED {
-            bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+            return Err(crate::http::sign_in_again());
         }
         if status != StatusCode::OK {
             // Fall back to base candidate and let POST /api/projects/deploy allocate a unique slug.
@@ -723,7 +723,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
                 "GitHub authorization is required to deploy repositories. Connect GitHub in your Weond Account Settings (https://app.weond.com/settings) and try again."
             );
         }
-        bail!("session token is invalid or expired; run 'weonc connect' or check WEOND_TOKEN");
+        return Err(crate::http::sign_in_again());
     }
     if status != StatusCode::OK && status != StatusCode::CREATED {
         bail!(
@@ -826,7 +826,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
     if !args.no_wait && !deployment_id.is_empty() {
         final_status = stream_build_logs_until_done(ctx, token, &deployment_id)?;
         let st_lower = final_status.trim().to_ascii_lowercase();
-        if st_lower != "ready" {
+        if st_lower != "ready" && st_lower != "staged" {
             deploy_failed = true;
         }
     }
@@ -876,7 +876,7 @@ pub fn run(ctx: &Context, args: &CreateArgs) -> Result<()> {
         println!("  {}", sanitize_terminal_text(&live_url));
         if !deployment_id.is_empty() {
             println!(
-                "  Stream logs: weonc logs {} --follow",
+                "  Stream logs: wec logs {} --follow",
                 sanitize_terminal_text(&deployment_id)
             );
         }
