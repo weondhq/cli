@@ -102,7 +102,7 @@ Set `WEOND_TOKEN` to an access token. Create one with `wec tokens create ci --sc
     WEOND_TOKEN: ${{ secrets.WEOND_TOKEN }}
 ```
 
-- `--json` prints the answer as JSON. Errors are JSON on standard error.
+- `--json` prints the answer as JSON. Errors are JSON on standard error, except for a wrong command or option (exit code 2), which is explained in plain text.
 - Commands that delete or replace something ask first. In a script they stop unless you add `--yes`.
 - `-` reads a secret or JSON value from standard input, `@file.json` reads JSON from a file.
 
