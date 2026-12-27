@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  # Publishes a tag again whose build did not finish.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag, such as v2.1.0
+        required: true
 
 permissions:
   contents: read
@@ -22,10 +28,11 @@ jobs:
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             archive: tar.gz
-          - os: macos-latest
+          # Apple silicon machines often have no free place, and Intel ones build for both.
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             archive: tar.gz
           - os: windows-latest
@@ -34,6 +41,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.ref }}
 
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -87,5 +96,6 @@ jobs:
       - name: Create Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: artifacts/*
           generate_release_notes: true
