@@ -1,5 +1,5 @@
 {
-  "version": "2.1.0",
+  "version": "2.2.0",
   "groups": {
     "projects": "Projects",
     "image": "Docker image of a project",
@@ -870,12 +870,22 @@
     },
     {
       "id": "firewall managed-rules",
-      "about": "Turn ready-made rules against known attacks on or off. Sets you leave out stay as they are.",
+      "about": "Turn optional ready-made rules on or off. Protection against attacks is always on. Sets you leave out stay as they are.",
       "kind": "change",
       "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
       "params": [
         {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
-        {"name": "rules", "type": "json", "in": "body", "key": "managedRules", "required": true, "about": "JSON object of rule set and mode (off, log or block): {\"sql-injection\":\"log\"}. Sets: sql-injection, cross-site-scripting, path-traversal, command-injection, exposed-files, scanners."}
+        {"name": "rules", "type": "json", "in": "body", "key": "managedRules", "required": true, "about": "JSON object of rule set and mode (off, log or block): {\"login-guessing\":\"block\"}. Sets: login-guessing, wordpress-probes, ai-training, ai-assistants, seo-crawlers."}
+      ]
+    },
+    {
+      "id": "firewall exceptions",
+      "about": "Set the paths that the protection against attacks leaves alone. Replaces the current list.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "paths", "type": "strings", "in": "body", "key": "protectionExceptions", "required": true, "about": "Paths such as /api/search. Everything below them is included. An empty list removes all."}
       ]
     },
     {
