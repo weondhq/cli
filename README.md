@@ -57,7 +57,7 @@ After `wec link`, commands in that folder work on the linked project. Elsewhere,
 | Releases | `releases` `canary` `hooks` |
 | Live Config | `config` |
 | Variables | `env` `env-groups` |
-| Settings | `settings` `workers` `domains` `crons` `firewall` `cache` `drafts` `plugins` |
+| Settings | `settings` `workers` `domains` `certificates` `image` `crons` `traffic` `firewall` `cache` `drafts` `plugins` |
 | Monitoring | `analytics` `usage` `alerts` `webhooks` `drains` `notifications` |
 | Workspace | `workspaces` `members` `tokens` `security` `billing` |
 | Local work | `dev` `gate` `open` |

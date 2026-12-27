@@ -715,11 +715,11 @@ pub enum CronsCommand {
         #[arg(short, long)]
         project: Option<String>,
     },
-    /// Create a new 5-field UTC cron job
+    /// Create a new 5-field cron job
     Add {
         /// Cron job display name
         name: String,
-        /// 5-field UTC cron expression (e.g. "*/15 * * * *")
+        /// 5-field cron expression (e.g. "*/15 * * * *")
         schedule: String,
         /// HTTP path starting with "/" (e.g. "/api/cron")
         path: String,
@@ -729,6 +729,9 @@ pub enum CronsCommand {
         /// HTTP method (GET or POST)
         #[arg(long, value_enum, default_value_t = CronHttpMethod::Get)]
         method: CronHttpMethod,
+        /// Time zone of the schedule (e.g. Europe/Istanbul)
+        #[arg(long, default_value = "UTC")]
+        time_zone: String,
         /// Maximum retry attempts on failure (0..=5)
         #[arg(long, default_value_t = 0, value_parser = clap::value_parser!(u8).range(0..=5))]
         retries: u8,

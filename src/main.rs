@@ -196,6 +196,7 @@ fn run() -> Result<()> {
                 path,
                 project,
                 method,
+                time_zone,
                 retries,
                 generate_secret,
             } => commands::crons::run_add(
@@ -203,6 +204,7 @@ fn run() -> Result<()> {
                 project.as_deref(),
                 &name,
                 &schedule,
+                &time_zone,
                 &path,
                 method,
                 retries,

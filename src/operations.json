@@ -1,7 +1,8 @@
 {
-  "version": "2.0.0",
+  "version": "2.1.0",
   "groups": {
     "projects": "Projects",
+    "image": "Docker image of a project",
     "deployments": "List, inspect, promote and cancel deployments",
     "releases": "Scheduled releases and automatic rollback",
     "canary": "Send a release to part of your visitors first",
@@ -9,9 +10,11 @@
     "config": "Live Config: values your code reads without a new deployment",
     "env": "Environment variables",
     "env-groups": "Shared environment variable groups",
-    "crons": "Cron jobs",
+    "crons": "Cron jobs and calls planned by your app",
+    "traffic": "Redirects, cache rules and maintenance of the live site",
     "settings": "Project settings",
-    "firewall": "Block addresses, countries and bots",
+    "firewall": "Block addresses, countries, bots and known attacks",
+    "certificates": "Your own certificates for domains",
     "cache": "Clear pages from the CDN cache",
     "drafts": "Draft mode for content editors",
     "analytics": "Visitors, speed and security of a project",
@@ -118,6 +121,43 @@
       "request": {"method": "DELETE", "path": "/api/projects/{id}/protection-bypass"},
       "params": [
         {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "projects from-image",
+      "about": "Create a project that runs a ready-made Docker image, and deploy it.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/deploy"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "image", "type": "string", "in": "body", "required": true, "positional": true, "about": "Image with its tag or digest, such as ghcr.io/acme/shop:1.4."},
+        {"name": "name", "type": "string", "in": "body", "key": "projectName", "required": true, "about": "Project name."},
+        {"name": "mode", "type": "string", "in": "body", "key": "cfMode", "enum": ["containers", "background_worker"], "default": "containers", "about": "Web service or background worker."},
+        {"name": "port", "type": "integer", "in": "body", "about": "Port the app listens on. Defaults to the port the image exposes, or 8080."},
+        {"name": "registryUsername", "type": "string", "in": "body", "about": "User name for a private registry."},
+        {"name": "registryPassword", "type": "string", "in": "body", "secret": true, "about": "Password or access token for a private registry."},
+        {"name": "env", "type": "json", "in": "body", "key": "envVars", "secret": true, "about": "JSON object of environment variables: {\"NAME\":\"value\"}."}
+      ]
+    },
+    {
+      "id": "image get",
+      "about": "Show the image a project runs.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/image"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "image set",
+      "about": "Change the image of a project. The next deployment runs it.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/projects/{id}/image"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "image", "type": "string", "in": "body", "required": true, "positional": true, "about": "Image with its tag or digest."},
+        {"name": "username", "type": "string", "in": "body", "about": "User name for a private registry. Leave out the login to keep the saved one."},
+        {"name": "password", "type": "string", "in": "body", "secret": true, "about": "Password or access token for a private registry."}
       ]
     },
     {
@@ -641,12 +681,94 @@
       "params": [
         {"name": "cron", "type": "string", "in": "body", "key": "input.id", "required": true, "positional": true, "about": "Cron job id."},
         {"name": "name", "type": "string", "in": "body", "key": "input.name", "about": "New name."},
-        {"name": "schedule", "type": "string", "in": "body", "key": "input.schedule", "about": "New schedule in five fields, UTC."},
+        {"name": "schedule", "type": "string", "in": "body", "key": "input.schedule", "about": "New schedule in five fields."},
+        {"name": "timeZone", "type": "string", "in": "body", "key": "input.timeZone", "about": "Time zone of the schedule, such as Europe/Istanbul. UTC for the default."},
         {"name": "path", "type": "string", "in": "body", "key": "input.path", "about": "New path."},
         {"name": "method", "type": "string", "in": "body", "key": "input.httpMethod", "enum": ["GET", "POST"], "about": "HTTP method."},
         {"name": "retries", "type": "integer", "in": "body", "key": "input.maxRetries", "about": "Retries after a failed run, 0 to 5."}
       ],
       "answer": "updateCronJob"
+    },
+    {
+      "id": "crons calls",
+      "about": "List the calls that an app planned with the scheduling API.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/scheduled-calls"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "calls",
+      "columns": ["id", "httpMethod", "path", "state", "runAt", "attempts", "lastStatus"]
+    },
+    {
+      "id": "crons cancel-call",
+      "about": "Cancel a planned call.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/scheduled-calls/{callId}"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "call", "type": "string", "in": "path", "key": "callId", "required": true, "positional": true, "about": "Id of the planned call."}
+      ]
+    },
+    {
+      "id": "crons create-key",
+      "about": "Create the key an app plans calls with. It replaces the current key and is shown once.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/projects/{id}/schedule-key"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "showsSecret": true
+    },
+    {
+      "id": "crons delete-key",
+      "about": "Delete the scheduling key. The app can no longer plan calls.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/schedule-key"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "traffic get",
+      "about": "Show redirects, cache rules, maintenance, ready-made firewall rules and script monitoring.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "traffic redirects",
+      "about": "Replace the redirects of the live site. Live within seconds, without a deployment.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "redirects", "type": "json", "in": "body", "required": true, "about": "JSON list: [{\"source\":\"/old/:rest*\",\"destination\":\"/new/:rest*\",\"status\":308,\"enabled\":true}]. Status: 301, 302, 303, 307 or 308."}
+      ]
+    },
+    {
+      "id": "traffic cache-rules",
+      "about": "Replace the cache rules of the live site. Live within seconds, without a deployment.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "rules", "type": "json", "in": "body", "key": "cache", "required": true, "about": "JSON list: [{\"source\":\"/images/*\",\"cdnSeconds\":86400,\"browserSeconds\":3600,\"enabled\":true}]. Use \"off\":true to never cache a path."}
+      ]
+    },
+    {
+      "id": "traffic maintenance",
+      "about": "Show visitors a maintenance page instead of the live site, or open the site again.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "maintenance.enabled", "about": "Whether visitors see the maintenance page."},
+        {"name": "message", "type": "string", "in": "body", "key": "maintenance.message", "about": "Text for visitors."},
+        {"name": "newLink", "type": "boolean", "in": "body", "key": "maintenance.newLink", "about": "Replace the link that opens the site for your team."}
+      ]
     },
     {
       "id": "settings build",
@@ -745,6 +867,96 @@
         {"name": "rules", "type": "json", "in": "body", "key": "input.wafCustomRules", "about": "JSON list of rules: [{\"id\":\"r1\",\"name\":\"Block admin\",\"enabled\":true,\"action\":\"block\",\"matchAll\":true,\"conditions\":[{\"field\":\"path\",\"op\":\"starts_with\",\"value\":\"/admin\"}]}]."}
       ],
       "answer": "updateProject"
+    },
+    {
+      "id": "firewall managed-rules",
+      "about": "Turn ready-made rules against known attacks on or off. Sets you leave out stay as they are.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "rules", "type": "json", "in": "body", "key": "managedRules", "required": true, "about": "JSON object of rule set and mode (off, log or block): {\"sql-injection\":\"log\"}. Sets: sql-injection, cross-site-scripting, path-traversal, command-injection, exposed-files, scanners."}
+      ]
+    },
+    {
+      "id": "firewall watch-scripts",
+      "about": "Watch which scripts of other hosts the live site loads.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/projects/{id}/edge-settings"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "enabled", "type": "boolean", "in": "body", "key": "scripts.enabled", "about": "Whether browsers report scripts."},
+        {"name": "approved", "type": "strings", "in": "body", "key": "scripts.approved", "about": "Hosts you know, such as js.stripe.com or *.example.com. Replaces the current list."}
+      ]
+    },
+    {
+      "id": "firewall scripts",
+      "about": "List the scripts of other hosts that browsers reported.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/scripts"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ],
+      "answer": "scripts",
+      "columns": ["host", "script", "page", "firstSeenAt", "lastSeenAt"]
+    },
+    {
+      "id": "firewall clear-scripts",
+      "about": "Clear the list of reported scripts.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/projects/{id}/scripts"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "firewall outgoing",
+      "about": "Show where the containers of a project may connect.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/outgoing-rules"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
+    },
+    {
+      "id": "firewall set-outgoing",
+      "about": "Replace the rules for outgoing connections of containers.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/projects/{id}/outgoing-rules"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
+        {"name": "onlyListed", "type": "boolean", "in": "body", "required": true, "about": "Block everything that is not listed."},
+        {"name": "rules", "type": "json", "in": "body", "required": true, "about": "JSON list of hosts and ports: [{\"host\":\"db.example.com\",\"ports\":[5432]}]."}
+      ]
+    },
+    {
+      "id": "certificates get",
+      "about": "Show the certificate of a domain.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/domains/{id}/certificate"},
+      "params": [
+        {"name": "domain", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Domain id, as shown by 'wec domains list'."}
+      ]
+    },
+    {
+      "id": "certificates set",
+      "about": "Use your own certificate for a domain. You renew it yourself.",
+      "kind": "change",
+      "request": {"method": "PUT", "path": "/api/domains/{id}/certificate"},
+      "params": [
+        {"name": "domain", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Domain id, as shown by 'wec domains list'."},
+        {"name": "certificate", "type": "string", "in": "body", "required": true, "about": "Certificate with its chain in PEM format. The CLI reads a file with @fullchain.pem."},
+        {"name": "privateKey", "type": "string", "in": "body", "required": true, "secret": true, "about": "Private key in PEM format. The CLI reads a file with @privkey.pem."}
+      ]
+    },
+    {
+      "id": "certificates remove",
+      "about": "Remove your own certificate. Weond issues a free one again.",
+      "kind": "delete",
+      "request": {"method": "DELETE", "path": "/api/domains/{id}/certificate"},
+      "params": [
+        {"name": "domain", "type": "string", "in": "path", "key": "id", "required": true, "positional": true, "about": "Domain id, as shown by 'wec domains list'."}
+      ]
     },
     {
       "id": "cache clear",
@@ -1705,6 +1917,21 @@
         {"name": "provider", "type": "string", "in": "body", "key": "input.provider", "enum": ["github", "gitlab", "bitbucket"], "default": "github", "about": "Git provider."}
       ],
       "answer": "inspectRepo"
+    },
+    {
+      "id": "repos copy",
+      "about": "Copy a public repository into a new repository in your Git account.",
+      "kind": "change",
+      "request": {"method": "POST", "path": "/api/repo-copies"},
+      "params": [
+        {"name": "source", "type": "string", "in": "body", "required": true, "positional": true, "about": "Address of a public repository on github.com, gitlab.com or bitbucket.org."},
+        {"name": "workspace", "type": "workspace", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "name", "type": "string", "in": "body", "key": "repoName", "required": true, "about": "Name of the new repository."},
+        {"name": "branch", "type": "string", "in": "body", "about": "Branch to copy. Defaults to the default branch."},
+        {"name": "private", "type": "boolean", "in": "body", "default": true, "about": "Make it private."},
+        {"name": "provider", "type": "string", "in": "body", "enum": ["github", "gitlab", "bitbucket"], "default": "github", "about": "Git provider of the copy."}
+      ],
+      "personal": true
     },
     {
       "id": "templates list",

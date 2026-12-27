@@ -316,7 +316,7 @@ fn given(param: &Param, matches: &ArgMatches) -> Result<Option<Value>> {
             None => None,
         },
         _ => match matches.get_one::<String>(name) {
-            Some(raw) if name == "idpCertPem" => {
+            Some(raw) if matches!(name, "idpCertPem" | "certificate" | "privateKey") => {
                 Some(json!(read_file(raw)?.unwrap_or_else(|| raw.clone())))
             }
             Some(raw) => Some(json!(read_text(raw)?)),

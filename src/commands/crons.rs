@@ -14,7 +14,7 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         auth.access_token.as_str(),
         ctx.verbose,
         "CronJobs",
-        "query CronJobs($projectId: UUID!) { cronJobs(projectId: $projectId) { id name schedule path httpMethod maxRetries hasSecret enabled lastRunAt nextRunAt lastStatus lastError } }",
+        "query CronJobs($projectId: UUID!) { cronJobs(projectId: $projectId) { id name schedule timeZone path httpMethod maxRetries hasSecret enabled lastRunAt nextRunAt lastStatus lastError } }",
         json!({ "projectId": project.id }),
     )?;
 
@@ -47,6 +47,10 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         let id = job.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let name = job.get("name").and_then(|v| v.as_str()).unwrap_or("");
         let schedule = job.get("schedule").and_then(|v| v.as_str()).unwrap_or("");
+        let zone = job
+            .get("timeZone")
+            .and_then(|v| v.as_str())
+            .unwrap_or("UTC");
         let path = job.get("path").and_then(|v| v.as_str()).unwrap_or("");
         let method = job
             .get("httpMethod")
@@ -55,9 +59,10 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         let enabled = job.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
         let state = if enabled { "enabled" } else { "paused" };
         println!(
-            "  {:<20}  {:<18}  {} {:<22}  [{:<7}]  id={}",
+            "  {:<20}  {:<18}  {:<16}  {} {:<22}  [{:<7}]  id={}",
             sanitize_terminal_text(name),
             sanitize_terminal_text(schedule),
+            sanitize_terminal_text(zone),
             sanitize_terminal_text(method),
             sanitize_terminal_text(path),
             state,
@@ -87,6 +92,7 @@ pub fn run_add(
     project_slug: Option<&str>,
     name: &str,
     schedule: &str,
+    time_zone: &str,
     path: &str,
     method: CronHttpMethod,
     retries: u8,
@@ -98,7 +104,7 @@ pub fn run_add(
         bail!("cron job name cannot be empty");
     }
     if clean_schedule.split_whitespace().count() != 5 {
-        bail!("schedule must be a valid 5-field UTC cron expression (e.g. '*/15 * * * *')");
+        bail!("schedule must be a valid 5-field cron expression (e.g. '*/15 * * * *')");
     }
     let clean_path = validate_cron_path(path)?;
 
@@ -110,12 +116,13 @@ pub fn run_add(
         auth.access_token.as_str(),
         ctx.verbose,
         "CreateCronJob",
-        "mutation CreateCronJob($input: CreateCronJobInput!) { createCronJob(input: $input) { id name schedule path httpMethod maxRetries hasSecret signingSecret enabled nextRunAt } }",
+        "mutation CreateCronJob($input: CreateCronJobInput!) { createCronJob(input: $input) { id name schedule timeZone path httpMethod maxRetries hasSecret signingSecret enabled nextRunAt } }",
         json!({
             "input": {
                 "projectId": project.id,
                 "name": clean_name,
                 "schedule": clean_schedule,
+                "timeZone": time_zone.trim(),
                 "path": clean_path,
                 "httpMethod": method.as_str(),
                 "maxRetries": retries,
@@ -144,8 +151,14 @@ pub fn run_add(
     );
     println!("  Cron ID:  {}", sanitize_terminal_text(id));
     println!(
-        "  Schedule: {} (UTC)",
-        sanitize_terminal_text(clean_schedule)
+        "  Schedule: {} ({})",
+        sanitize_terminal_text(clean_schedule),
+        sanitize_terminal_text(
+            created
+                .get("timeZone")
+                .and_then(|v| v.as_str())
+                .unwrap_or("UTC")
+        )
     );
     println!(
         "  Target:   {} {}",
