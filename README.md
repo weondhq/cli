@@ -1,3 +1,5 @@
+<a href="https://weond.com"><img align="right" src="https://weond.com/brand/badge/runs-on-weond-dark.svg" alt="Runs on Weond"></a>
+
 # Weond CLI
 
 `wec` runs your whole [Weond](https://weond.com) account from the terminal. Deploy projects, release in steps, change settings in running apps, read logs, manage domains, members and billing. You only need a browser once, to sign in.
