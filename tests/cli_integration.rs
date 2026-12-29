@@ -389,7 +389,16 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
                                         "projectId": "proj-1111",
                                         "hostname": "app.example.com",
                                         "status": "active",
-                                        "sslStatus": "active"
+                                        "sslStatus": "active",
+                                        "cname": { "name": "app", "value": "app.example.com.cdn.weond.app" }
+                                    }, {
+                                        "id": "dom-2",
+                                        "projectId": "proj-1111",
+                                        "hostname": "new.example.com",
+                                        "status": "pending",
+                                        "sslStatus": "pending",
+                                        "cname": { "name": "new", "value": "new.example.com.cdn.weond.app" },
+                                        "verification": { "type": "TXT", "name": "_weond.new", "value": "tok456" }
                                     }]
                                 }
                             }
@@ -420,7 +429,7 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
                                     "id": "dom-1",
                                     "hostname": "app.example.com",
                                     "status": "pending",
-                                    "cname": { "name": "app", "value": "edge.weond.app" },
+                                    "cname": { "name": "app", "value": "app.example.com.cdn.weond.app" },
                                     "verification": { "type": "TXT", "name": "_weond", "value": "tok123" }
                                 }
                             }
@@ -497,11 +506,18 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
 
     let dl = run(&["domains", "list"]);
     assert!(dl.status.success());
-    assert!(String::from_utf8_lossy(&dl.stdout).contains("app.example.com"));
+    let dl_out = String::from_utf8_lossy(&dl.stdout);
+    assert!(dl_out.contains("app.example.com"));
+    // Only a domain that does not work yet shows what is missing.
+    assert!(dl_out.contains("new -> new.example.com.cdn.weond.app"));
+    assert!(dl_out.contains("_weond.new -> tok456"));
+    assert!(!dl_out.contains("app -> app.example.com.cdn.weond.app"));
 
     let da = run(&["domains", "add", "app.example.com"]);
     assert!(da.status.success());
-    assert!(String::from_utf8_lossy(&da.stdout).contains("edge.weond.app"));
+    let da_out = String::from_utf8_lossy(&da.stdout);
+    assert!(da_out.contains("app -> app.example.com.cdn.weond.app"));
+    assert!(da_out.contains("_weond -> tok123"));
 
     let dv = run(&["domains", "verify", "dom-1"]);
     assert!(dv.status.success());

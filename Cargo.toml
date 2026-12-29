@@ -1,6 +1,6 @@
 [package]
 name = "wec"
-version = "2.2.0"
+version = "2.3.0"
 edition = "2024"
 description = "Weond CLI: deploy projects and run your whole Weond account from the terminal"
 license = "MIT"

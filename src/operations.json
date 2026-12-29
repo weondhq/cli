@@ -1,5 +1,5 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "groups": {
     "projects": "Projects",
     "image": "Docker image of a project",
@@ -94,6 +94,15 @@
       ],
       "answer": "builds",
       "columns": ["branch", "environment", "commitSha", "commitMessage", "createdAt", "error"]
+    },
+    {
+      "id": "projects hold",
+      "about": "Show whether Weond paused a project after an abuse report, and why.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/projects/{id}/hold"},
+      "params": [
+        {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."}
+      ]
     },
     {
       "id": "projects sync-git",
@@ -1414,6 +1423,26 @@
         {"name": "slug", "type": "string", "in": "body", "key": "input.slug", "about": "New short name."}
       ],
       "answer": "updateWorkspace"
+    },
+    {
+      "id": "workspaces build-progress",
+      "about": "Show where visitors see that a deployment is running.",
+      "kind": "read",
+      "request": {"method": "GET", "path": "/api/workspaces/{workspaceId}/build-progress"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."}
+      ]
+    },
+    {
+      "id": "workspaces set-build-progress",
+      "about": "Show visitors that a deployment is running, on the page of a new site or as a badge on live sites.",
+      "kind": "change",
+      "request": {"method": "PATCH", "path": "/api/workspaces/{workspaceId}/build-progress"},
+      "params": [
+        {"name": "workspace", "type": "workspace", "in": "path", "key": "workspaceId", "required": true, "about": "Workspace slug or id. Defaults to your default workspace."},
+        {"name": "page", "type": "boolean", "in": "body", "about": "Say \"Building...\" on the address of a project whose first deployment runs."},
+        {"name": "badge", "type": "boolean", "in": "body", "about": "Show a small badge on all live sites of the workspace while a new version is deployed."}
+      ]
     },
     {
       "id": "workspaces delete",

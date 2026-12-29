@@ -13,7 +13,7 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
         auth.access_token.as_str(),
         ctx.verbose,
         "WorkspaceCatalog",
-        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { domains { id projectId hostname environment gitBranch redirectTarget redirectStatus status sslStatus } } }",
+        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { domains { id projectId hostname environment gitBranch redirectTarget redirectStatus status sslStatus lastError cname { name value } verification { type name value } } } }",
         json!({ "workspaceId": project.workspace_id }),
     )?;
 
@@ -66,8 +66,44 @@ pub fn run_list(ctx: &Context, project_slug: Option<&str>) -> Result<()> {
             sanitize_terminal_text(ssl),
             sanitize_terminal_text(id),
         );
+        // What is still missing in the DNS of a domain that does not work yet.
+        if status != "active" && status != "verified" {
+            for line in dns_records(d) {
+                println!("      {line}");
+            }
+        }
     }
     Ok(())
+}
+
+/// The records that the owner of a domain has to set. Every domain has an address of its own.
+fn dns_records(domain: &Value) -> Vec<String> {
+    let text = |field: &str, key: &str| {
+        domain
+            .get(field)
+            .and_then(|record| record.get(key))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    };
+    let host = domain.get("hostname").and_then(Value::as_str).unwrap_or("");
+    let mut lines = Vec::new();
+    if let Some(target) = text("cname", "value") {
+        lines.push(format!(
+            "CNAME or ALIAS  {} -> {}",
+            sanitize_terminal_text(text("cname", "name").unwrap_or(host)),
+            sanitize_terminal_text(target)
+        ));
+    }
+    if let (Some(name), Some(value)) = (text("verification", "name"), text("verification", "value"))
+    {
+        lines.push(format!(
+            "TXT             {} -> {}",
+            sanitize_terminal_text(name),
+            sanitize_terminal_text(value)
+        ));
+    }
+    lines
 }
 
 pub(crate) fn validate_domain_hostname(raw: &str) -> Result<String> {
@@ -151,32 +187,14 @@ pub fn run_add(ctx: &Context, hostname: &str, project_slug: Option<&str>) -> Res
     }
 
     let id = added.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let cname = added
-        .get("cname")
-        .and_then(|c| c.get("value"))
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("edge.weond.app");
-    let vname = added
-        .get("verification")
-        .and_then(|v| v.get("name"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let vval = added
-        .get("verification")
-        .and_then(|v| v.get("value"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
     println!("Added domain '{}'.", sanitize_terminal_text(&clean_host));
     println!("  Domain ID: {}", sanitize_terminal_text(id));
-    println!("  CNAME/ALIAS target: {}", sanitize_terminal_text(cname));
-    if !vname.is_empty() && !vval.is_empty() {
-        println!(
-            "  TXT verification:   {} -> {}",
-            sanitize_terminal_text(vname),
-            sanitize_terminal_text(vval)
-        );
+    let records = dns_records(added);
+    if !records.is_empty() {
+        println!("  Set these records where the DNS of the domain is managed:");
+        for line in records {
+            println!("    {line}");
+        }
     }
     println!(
         "\nVerify once DNS propagates: wec domains verify {}",
