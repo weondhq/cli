@@ -1,5 +1,5 @@
 {
-  "version": "2.3.0",
+  "version": "2.4.0",
   "groups": {
     "projects": "Projects",
     "image": "Docker image of a project",
@@ -70,7 +70,8 @@
       "request": {"method": "POST", "path": "/api/projects/{id}/transfer"},
       "params": [
         {"name": "project", "type": "project", "in": "path", "key": "id", "required": true, "about": "Project slug or id. The CLI falls back to the linked folder."},
-        {"name": "to", "type": "string", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace id to move the project to."}
+        {"name": "to", "type": "string", "in": "body", "key": "workspaceId", "required": true, "about": "Workspace id to move the project to."},
+        {"name": "totpCode", "type": "string", "in": "body", "secret": true, "about": "Two-factor code. Only asked for when the account uses two-factor authentication."}
       ],
       "personal": true
     },

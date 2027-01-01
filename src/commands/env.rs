@@ -56,7 +56,7 @@ pub fn run_list(
         auth.access_token.as_str(),
         ctx.verbose,
         "WorkspaceCatalog",
-        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { projects { id env { id key environments } } } }",
+        "query WorkspaceCatalog($workspaceId: UUID) { catalog(workspaceId: $workspaceId) { projects { id env { id key environments values { environment fingerprint updatedAt readable } } } } }",
         json!({ "workspaceId": project.workspace_id }),
     )?;
 
@@ -109,7 +109,7 @@ pub fn run_list(
     }
 
     println!(
-        "Environment variables for '{}' (values are encrypted at rest):",
+        "Environment variables for '{}' (a fingerprint stands for each value):",
         sanitize_terminal_text(&project.slug)
     );
     for item in filtered {
@@ -130,6 +130,9 @@ pub fn run_list(
             env_list.join(", ")
         };
         println!("  {:<32}  [{}]", sanitize_terminal_text(key), env_display);
+        for line in saved_value_lines(item, env_filter) {
+            println!("    {line}");
+        }
     }
     Ok(())
 }
@@ -265,6 +268,34 @@ pub fn run_rm(
     Ok(())
 }
 
+/// One line for each environment: when the value was saved, and the fingerprint that tells values apart.
+fn saved_value_lines(item: &serde_json::Value, env_filter: Option<EnvTarget>) -> Vec<String> {
+    let text = |value: &serde_json::Value, name: &str| {
+        sanitize_terminal_text(value.get(name).and_then(|v| v.as_str()).unwrap_or(""))
+    };
+    let mut lines = Vec::new();
+    for value in item
+        .get("values")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let (environment, fingerprint) = (text(value, "environment"), text(value, "fingerprint"));
+        if fingerprint.is_empty() || env_filter.is_some_and(|only| only.as_str() != environment) {
+            continue;
+        }
+        let day: String = text(value, "updatedAt").chars().take(10).collect();
+        lines.push(format!("{environment:<12} {fingerprint}  {day}"));
+    }
+    lines
+}
+
+/// What a project hands out: the values that stay readable, and the names of the secret ones.
+pub(crate) struct PulledEnv {
+    pub(crate) vars: BTreeMap<String, Zeroizing<String>>,
+    pub(crate) secret: Vec<String>,
+}
+
 const DEFAULT_ENV_PULL_FILE: &str = ".env.local";
 const MAX_LOCAL_ENV_FILE_BYTES: usize = 1024 * 1024; // 1 MiB
 
@@ -280,6 +311,8 @@ struct PulledEnvFields {
 
 #[derive(Debug, Deserialize, Default)]
 struct PulledEnvEnvelope {
+    #[serde(default)]
+    secret: Vec<String>,
     #[serde(default)]
     data: Option<PulledEnvFields>,
     #[serde(default)]
@@ -312,7 +345,7 @@ fn is_valid_dotenv_key(key: &str) -> bool {
             .any(|c| c == '=' || c == '#' || c.is_whitespace() || c.is_control())
 }
 
-fn parse_pulled_env_response(body: &[u8]) -> Result<BTreeMap<String, Zeroizing<String>>> {
+fn parse_pulled_env_response(body: &[u8]) -> Result<PulledEnv> {
     let mut envelope: PulledEnvEnvelope =
         serde_json::from_slice(body).context("failed to decode environment pull response")?;
 
@@ -364,7 +397,12 @@ fn parse_pulled_env_response(body: &[u8]) -> Result<BTreeMap<String, Zeroizing<S
         }
         out.insert(key, Zeroizing::new(raw_val));
     }
-    Ok(out)
+    let secret = envelope
+        .secret
+        .into_iter()
+        .filter(|name| is_valid_dotenv_key(name))
+        .collect();
+    Ok(PulledEnv { vars: out, secret })
 }
 
 pub(crate) fn fetch_project_env_vars(
@@ -372,7 +410,7 @@ pub(crate) fn fetch_project_env_vars(
     access_token: &str,
     project_id: &str,
     environment: EnvTarget,
-) -> Result<BTreeMap<String, Zeroizing<String>>> {
+) -> Result<PulledEnv> {
     let encoded_id = utf8_percent_encode(project_id, NON_ALPHANUMERIC).to_string();
     let endpoint = format!(
         "{}/api/projects/{encoded_id}/env/pull?environment={}",
@@ -743,12 +781,14 @@ fn build_pull_json_metadata(
     project_slug: &str,
     environment: EnvTarget,
     count: usize,
+    secret: &[String],
 ) -> serde_json::Value {
     json!({
         "file": file,
         "project": project_slug,
         "environment": environment.as_str(),
         "count": count,
+        "secret": secret,
     })
 }
 
@@ -765,7 +805,7 @@ pub fn run_pull(
 
     let auth = ctx.resolve_auth()?;
     let project = resolve_project(ctx, auth.access_token.as_str(), project_slug)?;
-    let mut vars =
+    let PulledEnv { mut vars, secret } =
         fetch_project_env_vars(ctx, auth.access_token.as_str(), &project.id, environment)?;
     let count = vars.len();
 
@@ -785,6 +825,7 @@ pub fn run_pull(
             &project.slug,
             environment,
             count,
+            &secret,
         ));
     }
 
@@ -795,7 +836,19 @@ pub fn run_pull(
         environment.as_str(),
         sanitize_terminal_text(&display_file)
     );
+    if let Some(note) = secret_note(&secret) {
+        println!("{note}");
+    }
     Ok(())
+}
+
+/// Says which variables are missing from a download, and how to get a value for local work.
+pub(crate) fn secret_note(secret: &[String]) -> Option<String> {
+    let first = secret.first()?;
+    Some(format!(
+        "Not included, because nobody can read them again: {}.\nFor local work, save a value for development only: wec env set {first} --value-stdin -e development",
+        secret.join(", "),
+    ))
 }
 
 #[cfg(test)]
@@ -1001,7 +1054,8 @@ mod tests {
                                 "API_SECRET": "top$ecret\nline2",
                                 "PUBLIC_NAME": "weond"
                             }
-                        }
+                        },
+                        "secret": ["STRIPE_KEY", "bad name"]
                     })
                     .to_string()
                 };
@@ -1040,6 +1094,7 @@ mod tests {
             "my-app",
             EnvTarget::Preview,
             2,
+            &["STRIPE_KEY".to_string()],
         );
         let meta_str = meta_json.to_string();
         assert_eq!(meta_json["project"], "my-app");
@@ -1047,5 +1102,43 @@ mod tests {
         assert_eq!(meta_json["count"], 2);
         assert!(!meta_str.contains("top$ecret"));
         assert!(!meta_str.contains("API_SECRET"));
+        assert_eq!(meta_json["secret"], json!(["STRIPE_KEY"]));
+    }
+
+    #[test]
+    fn names_secret_variables_that_a_download_leaves_out() {
+        let pulled = parse_pulled_env_response(
+            br#"{"env":{"VITE_NAME":"shop"},"secret":["STRIPE_KEY","bad name"]}"#,
+        )
+        .unwrap();
+        assert_eq!(pulled.vars.len(), 1);
+        assert_eq!(pulled.secret, ["STRIPE_KEY"]);
+        assert!(
+            secret_note(&pulled.secret)
+                .unwrap()
+                .contains("STRIPE_KEY --value-stdin -e development")
+        );
+        assert!(secret_note(&[]).is_none());
+        // An API from before does not know the field.
+        assert!(
+            parse_pulled_env_response(br#"{"env":{}}"#)
+                .unwrap()
+                .secret
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn lists_a_fingerprint_for_each_environment() {
+        let item = json!({"key": "A", "values": [
+            {"environment": "production", "fingerprint": "9f2c41d07be3", "updatedAt": "2026-12-30T08:00:00Z"},
+            {"environment": "preview", "fingerprint": "", "updatedAt": "2026-12-30T08:00:00Z"}
+        ]});
+        assert_eq!(
+            saved_value_lines(&item, None),
+            ["production   9f2c41d07be3  2026-12-30"]
+        );
+        assert!(saved_value_lines(&item, Some(EnvTarget::Preview)).is_empty());
+        assert!(saved_value_lines(&json!({"key": "A"}), None).is_empty());
     }
 }

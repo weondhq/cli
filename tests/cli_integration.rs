@@ -370,7 +370,8 @@ fn projects_link_deploy_rollback_env_domains_logs_and_disconnect_flow() {
                 }
                 "WorkspaceCatalog" => {
                     let q = body.get("query").and_then(|v| v.as_str()).unwrap_or("");
-                    assert!(!q.contains("updatedAt"));
+                    // Domains have no such field. Variables do.
+                    assert!(!q.contains("domains") || !q.contains("updatedAt"));
                     assert!(!q.contains("cnameTarget"));
                     return (
                         200,

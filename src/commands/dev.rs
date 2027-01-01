@@ -1,5 +1,7 @@
 use crate::cli::EnvTarget;
-use crate::commands::env::{fetch_project_env_vars, load_dotenv_file_if_present, zeroize_env_map};
+use crate::commands::env::{
+    fetch_project_env_vars, load_dotenv_file_if_present, secret_note, zeroize_env_map,
+};
 use crate::commands::gate::{GateTarget, parse_gate_target};
 use crate::commands::{Context, resolve_project};
 use crate::http::{build_client, verbose_log};
@@ -1185,8 +1187,17 @@ pub fn run(ctx: &Context, opts: DevOptions<'_>) -> Result<()> {
             opts.environment,
         ) {
             Ok(pulled) => {
-                for (k, v) in pulled {
+                for (k, v) in pulled.vars {
                     env_vars.insert(k, v);
+                }
+                // A value from .env.local takes the place of one that cannot be downloaded.
+                let missing: Vec<String> = pulled
+                    .secret
+                    .into_iter()
+                    .filter(|name| !env_vars.contains_key(name))
+                    .collect();
+                if let Some(note) = secret_note(&missing) {
+                    eprintln!("{note}");
                 }
             }
             Err(err) => {
