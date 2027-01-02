@@ -106,6 +106,9 @@ struct Param {
     default: Option<Value>,
     #[serde(default)]
     lookup: Option<Lookup>,
+    /// Never repeated on the screen.
+    #[serde(default)]
+    secret: bool,
     about: String,
 }
 
@@ -397,18 +400,23 @@ fn fill(template: &str, values: &BTreeMap<String, String>) -> Result<String> {
     Ok(path)
 }
 
-fn confirm(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
+/// Reports whether the command has to ask first, and fails where nobody can answer.
+fn needs_answer(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<bool> {
     if op.kind != Kind::Delete || matches.get_flag("yes") {
-        return Ok(());
+        return Ok(false);
     }
     if ctx.json || !std::io::stdin().is_terminal() {
         bail!("this needs a confirmation; add --yes to run it without a question");
     }
+    Ok(true)
+}
+
+/// Names what was found for each parameter. The project often comes from a file in the folder, which anyone who writes to
+/// the repository can change.
+fn confirm(op: &Operation, details: &[(String, String)]) -> Result<()> {
     eprintln!("{}", op.about);
-    for param in &op.params {
-        if let Ok(Some(raw)) = matches.try_get_one::<String>(&param.name) {
-            eprintln!("  {}: {}", param.flag(), sanitize_terminal_text(raw));
-        }
+    for (name, value) in details {
+        eprintln!("  {name}: {}", sanitize_terminal_text(value));
     }
     eprint!("Continue? [y/N] ");
     let _ = std::io::stderr().flush();
@@ -423,10 +431,24 @@ fn confirm(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
     Ok(())
 }
 
+/// What the question shows for a parameter: never a secret, and the name next to the ID it led to.
+fn detail_of(param: &Param, value: &Value, name: &str) -> (String, String) {
+    let value = text_of(value);
+    let shown = if param.secret {
+        "(hidden)".to_string()
+    } else if name.is_empty() || name == value {
+        value
+    } else {
+        format!("{name} ({value})")
+    };
+    (param.flag(), shown)
+}
+
 pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
     let auth = ctx.resolve_auth()?;
     let token = auth.access_token.as_str();
-    confirm(ctx, op, matches)?;
+    let asks = needs_answer(ctx, op, matches)?;
+    let mut details: Vec<(String, String)> = Vec::new();
 
     let mut in_path: BTreeMap<String, String> = BTreeMap::new();
     let mut query: Vec<(String, String)> = op
@@ -448,6 +470,12 @@ pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
         _ => 2,
     });
     for param in params {
+        let mut name = matches
+            .try_get_one::<String>(&param.name)
+            .ok()
+            .flatten()
+            .cloned()
+            .unwrap_or_default();
         let value = match param.kind.as_str() {
             "project" => {
                 let named = matches.get_one::<String>(&param.name).map(String::as_str);
@@ -458,6 +486,7 @@ pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
                 if op.workspace_of.as_deref() == Some(param.name.as_str()) {
                     insert(&mut body, "workspaceId", json!(project.workspace_id));
                 }
+                name = project.slug.clone();
                 project_workspace = Some(project.workspace_id).filter(|w| !w.is_empty());
                 json!(project.id)
             }
@@ -465,7 +494,11 @@ pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
                 let named = matches.get_one::<String>(&param.name).map(String::as_str);
                 match (named, &project_workspace) {
                     (None, Some(id)) => json!(id),
-                    _ => json!(resolve_workspace(ctx, token, named)?.id),
+                    _ => {
+                        let workspace = resolve_workspace(ctx, token, named)?;
+                        name = workspace.name.clone();
+                        json!(workspace.id)
+                    }
                 }
             }
             _ => match given(param, matches)? {
@@ -482,6 +515,7 @@ pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
         if param.kind == "workspace" {
             ids.insert("workspaceId".into(), value.clone());
         }
+        details.push(detail_of(param, &value, &name));
         changed |= param.is_setting();
         ids.insert(param.name.clone(), value.clone());
         match param.place.as_str() {
@@ -501,6 +535,9 @@ pub fn run(ctx: &Context, op: &Operation, matches: &ArgMatches) -> Result<()> {
         bail!("nothing to change; see 'wec {} --help'", op.id);
     }
 
+    if asks {
+        confirm(op, &details)?;
+    }
     let answer = send(ctx, op, &bearer, &in_path, &query, body)?;
     let answer = select(answer, &op.answer, &ids)?;
     show(ctx, op, &answer)
@@ -661,6 +698,21 @@ fn show(ctx: &Context, op: &Operation, answer: &Value) -> Result<()> {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn the_question_names_the_target_and_hides_secrets() {
+        let catalog: Vec<&Param> = catalog()
+            .operations
+            .iter()
+            .flat_map(|op| &op.params)
+            .collect();
+        let secret = catalog.iter().find(|p| p.secret).unwrap();
+        let (_, shown) = detail_of(secret, &json!("s3cret"), "s3cret");
+        assert!(!shown.contains("s3cret"));
+        let project = catalog.iter().find(|p| p.kind == "project").unwrap();
+        let (_, shown) = detail_of(project, &json!("prj-1"), "shop");
+        assert_eq!(shown, "shop (prj-1)");
+    }
 
     #[test]
     fn every_operation_becomes_a_valid_command() {

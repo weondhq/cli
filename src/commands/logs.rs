@@ -2,7 +2,7 @@ use crate::commands::{
     Context, fetch_all_projects, is_uuid_like, resolve_project_latest_deployment_id,
 };
 use crate::http::{build_client, format_rest_error, read_bounded_body, verbose_log};
-use crate::sanitize::sanitize_terminal_text;
+use crate::sanitize::{escape_json_controls, sanitize_terminal_text};
 use anyhow::{Context as _, Result, bail};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::StatusCode;
@@ -753,7 +753,7 @@ fn run_runtime_logs(
 fn emit_log_entry(as_json: bool, entry: &DeploymentLog) {
     if as_json {
         if let Ok(line) = serde_json::to_string(entry) {
-            println!("{line}");
+            println!("{}", escape_json_controls(&line));
         }
         return;
     }

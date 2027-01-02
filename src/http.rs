@@ -204,8 +204,21 @@ pub fn validate_gate_callback_url(
         other => bail!("unsupported gate callback URL scheme {other:?}"),
     }
 
-    let ingress_parsed = reqwest::Url::parse(ingress_url.trim()).ok();
     let api_parsed = reqwest::Url::parse(api_base.trim()).ok();
+    let api_host = api_parsed
+        .as_ref()
+        .and_then(|u| u.host_str())
+        .map(|h| h.to_ascii_lowercase())
+        .unwrap_or_default();
+    if loopback && !is_loopback_host(&api_host) {
+        bail!("refusing a gate callback URL on this computer from a remote API");
+    }
+    // The ingress address comes from the same answer. Weond's own API only ever names Weond's hosts.
+    let ingress_parsed = reqwest::Url::parse(ingress_url.trim()).ok().filter(|u| {
+        !is_weond_domain(&api_host)
+            || u.host_str()
+                .is_some_and(|h| is_weond_domain(&h.to_ascii_lowercase()))
+    });
 
     let matches_origin = ingress_parsed
         .as_ref()
@@ -307,6 +320,18 @@ pub fn build_client(timeout: Duration) -> Result<Client> {
         .timeout(timeout)
         .redirect(Policy::none())
         .user_agent(USER_AGENT)
+        .build()
+        .context("failed to initialize HTTP client")
+}
+
+/// For servers on this computer. A proxy from the environment would get the requests and answer with what runs on its
+/// own side.
+pub fn build_local_client(timeout: Duration) -> Result<Client> {
+    Client::builder()
+        .timeout(timeout)
+        .redirect(Policy::none())
+        .user_agent(USER_AGENT)
+        .no_proxy()
         .build()
         .context("failed to initialize HTTP client")
 }
@@ -616,6 +641,27 @@ mod tests {
             .is_err()
         );
         assert!(validate_gate_callback_url("ftp://gate.weond.app/poll", ingress, api).is_err());
+
+        // The answer of a remote API cannot name this computer or vouch for a foreign host.
+        for own in ["http://127.0.0.1:5432", "https://localhost:8443"] {
+            assert!(validate_gate_callback_url(&format!("{own}/poll"), own, api).is_err());
+        }
+        assert!(
+            validate_gate_callback_url(
+                "https://evil.example.com/poll",
+                "https://evil.example.com",
+                api
+            )
+            .is_err()
+        );
+        assert!(
+            validate_gate_callback_url(
+                "https://gate.example.com/poll",
+                "https://gate.example.com",
+                "https://api.example.com"
+            )
+            .is_ok()
+        );
     }
 
     #[test]

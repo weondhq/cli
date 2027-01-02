@@ -49,17 +49,51 @@ pub fn match_workspace<'a>(
     if q.is_empty() {
         return None;
     }
-    workspaces.iter().find(|w| {
-        w.id == q
-            || (!w.public_id.is_empty() && w.public_id.eq_ignore_ascii_case(q))
-            || w.slug.eq_ignore_ascii_case(q)
-    })
+    // An address can look like the ID of another workspace, so a real ID counts first.
+    workspaces
+        .iter()
+        .find(|w| w.id == q)
+        .or_else(|| {
+            workspaces
+                .iter()
+                .find(|w| !w.public_id.is_empty() && w.public_id.eq_ignore_ascii_case(q))
+        })
+        .or_else(|| workspaces.iter().find(|w| w.slug.eq_ignore_ascii_case(q)))
+}
+
+/// The workspace for commands that name none: the saved one, or the oldest one that the user owns. A workspace that
+/// someone else invited the user to is never taken by itself, because new projects and secrets would land there.
+fn default_workspace<'a>(
+    workspaces: &'a [WorkspaceItem],
+    saved_id: Option<&str>,
+    saved_slug: Option<&str>,
+) -> Option<&'a WorkspaceItem> {
+    let saved = |value: Option<&str>| {
+        value
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+    };
+    if let Some(id) = saved(saved_id) {
+        return workspaces.iter().find(|w| w.id == id);
+    }
+    if let Some(slug) = saved(saved_slug) {
+        return workspaces
+            .iter()
+            .find(|w| w.slug.eq_ignore_ascii_case(&slug));
+    }
+    match workspaces {
+        [only] => Some(only),
+        _ => workspaces
+            .iter()
+            .find(|w| w.role.eq_ignore_ascii_case("owner")),
+    }
 }
 
 /// Resolves the active workspace using:
 /// 1. Explicit `--workspace <id-or-slug>` flag
 /// 2. Saved default workspace in `<config_dir>/weonc/config.json`
-/// 3. First workspace returned by `Workspaces`
+/// 3. The oldest workspace that the user owns, or the only one there is
 pub fn resolve_workspace(
     ctx: &Context,
     access_token: &str,
@@ -80,20 +114,16 @@ pub fn resolve_workspace(
         );
     }
 
-    if let Ok(cfg) = load_cli_config() {
-        if let Some(ref def_id) = cfg.default_workspace_id
-            && let Some(found) = match_workspace(&workspaces, def_id)
-        {
-            return Ok(found.clone());
-        }
-        if let Some(ref def_slug) = cfg.default_workspace_slug
-            && let Some(found) = match_workspace(&workspaces, def_slug)
-        {
-            return Ok(found.clone());
-        }
-    }
-
-    Ok(workspaces[0].clone())
+    let cfg = load_cli_config().unwrap_or_default();
+    default_workspace(
+        &workspaces,
+        cfg.default_workspace_id.as_deref(),
+        cfg.default_workspace_slug.as_deref(),
+    )
+    .cloned()
+    .context(
+        "choose a workspace: add --workspace <slug>, or save one with 'wec workspaces use <slug>'",
+    )
 }
 
 pub fn run_list(ctx: &Context) -> Result<()> {
@@ -101,19 +131,12 @@ pub fn run_list(ctx: &Context) -> Result<()> {
     let workspaces = fetch_workspaces(ctx, auth.access_token.as_str())?;
     let cfg = load_cli_config().unwrap_or_default();
 
-    let default_id = workspaces
-        .iter()
-        .find(|w| {
-            cfg.default_workspace_id
-                .as_deref()
-                .is_some_and(|id| id == w.id)
-                || cfg
-                    .default_workspace_slug
-                    .as_deref()
-                    .is_some_and(|s| s.eq_ignore_ascii_case(&w.slug))
-        })
-        .or_else(|| workspaces.first())
-        .map(|w| w.id.clone());
+    let default_id = default_workspace(
+        &workspaces,
+        cfg.default_workspace_id.as_deref(),
+        cfg.default_workspace_slug.as_deref(),
+    )
+    .map(|w| w.id.clone());
 
     if ctx.json {
         let items: Vec<serde_json::Value> = workspaces
@@ -212,4 +235,47 @@ fn project_quota(count: i64, max: i64) -> String {
         return format!("{count} (unlimited)");
     }
     format!("{count}/{max}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn workspace(id: &str, public_id: &str, slug: &str, role: &str) -> WorkspaceItem {
+        serde_json::from_value(
+            json!({ "id": id, "publicId": public_id, "name": slug, "slug": slug, "role": role }),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn an_invitation_never_becomes_the_default() {
+        let all = [
+            workspace("ws-1", "aaaaaaaaaa", "older-foreign", "admin"),
+            workspace("ws-2", "bbbbbbbbbb", "mine", "owner"),
+        ];
+        assert_eq!(default_workspace(&all, None, None).unwrap().id, "ws-2");
+        assert_eq!(
+            default_workspace(&all, Some("ws-1"), None).unwrap().id,
+            "ws-1"
+        );
+        // A saved workspace that is gone asks again, whatever its old address leads to now.
+        assert!(default_workspace(&all, Some("ws-9"), Some("older-foreign")).is_none());
+        assert!(default_workspace(&all[..1], None, None).is_some());
+        let foreign = [all[0].clone(), all[0].clone()];
+        assert!(default_workspace(&foreign, None, None).is_none());
+    }
+
+    #[test]
+    fn an_address_that_looks_like_an_id_loses() {
+        let all = [
+            workspace("ws-1", "aaaaaaaaaa", "ws-2", "admin"),
+            workspace("ws-3", "cccccccccc", "bbbbbbbbbb", "admin"),
+            workspace("ws-2", "bbbbbbbbbb", "mine", "owner"),
+        ];
+        for query in ["ws-2", "bbbbbbbbbb", "mine"] {
+            assert_eq!(match_workspace(&all, query).unwrap().id, "ws-2");
+        }
+        assert!(default_workspace(&all[..2], Some("ws-2"), None).is_none());
+    }
 }

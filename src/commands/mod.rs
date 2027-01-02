@@ -29,7 +29,7 @@ use crate::config::{ResolvedAuth, TokenSource, resolve_token_from};
 use crate::http::{
     build_client, format_rest_error, graphql_request, read_bounded_body, verbose_log,
 };
-use crate::sanitize::sanitize_terminal_text;
+use crate::sanitize::{escape_json_controls, sanitize_terminal_text};
 use anyhow::{Context as _, Result, bail};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -58,7 +58,7 @@ impl Context {
 
     pub fn print_json<T: Serialize>(&self, value: &T) -> Result<()> {
         let encoded = serde_json::to_string_pretty(value).context("failed to serialize JSON")?;
-        println!("{encoded}");
+        println!("{}", escape_json_controls(&encoded));
         Ok(())
     }
 }

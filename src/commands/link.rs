@@ -3,11 +3,13 @@ use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 pub const LINK_FILE_NAME: &str = ".weond.json";
 pub const DOT_WEOND_DIR: &str = ".weond";
 pub const DOT_WEOND_PROJECT_FILE: &str = "project.json";
+const MAX_LINK_FILE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkedTarget {
@@ -56,8 +58,7 @@ pub fn load_linked_target_from(path: &Path) -> Result<Option<LinkedTarget>> {
     if !path.exists() {
         return Ok(None);
     }
-    let raw =
-        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let raw = read_link_file(path)?;
     let parsed: LinkFile = serde_json::from_str(&raw)
         .with_context(|| format!("invalid JSON in {}", path.display()))?;
     let slug = parsed.project_slug.trim().to_string();
@@ -69,6 +70,39 @@ pub fn load_linked_target_from(path: &Path) -> Result<Option<LinkedTarget>> {
         project_id: nonempty_owned(parsed.project_id),
         workspace_id: nonempty_owned(parsed.workspace_id),
     }))
+}
+
+/// The file comes with the repository, so it can be anything, also a device that never ends.
+fn read_link_file(path: &Path) -> Result<String> {
+    let failed = || format!("failed to read {}", path.display());
+    if !fs::metadata(path).with_context(failed)?.is_file() {
+        bail!("{} is not a file", path.display());
+    }
+    let mut raw = String::new();
+    fs::File::open(path)
+        .with_context(failed)?
+        .take(MAX_LINK_FILE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .with_context(failed)?;
+    if raw.len() as u64 > MAX_LINK_FILE_BYTES {
+        bail!("{} is too large for a link file", path.display());
+    }
+    Ok(raw)
+}
+
+/// Writes a link file, but never through a symlink: a repository could point it at a file outside of its folder.
+fn write_link_file(path: &Path, content: &str) -> Result<()> {
+    for part in [path.parent(), Some(path)].into_iter().flatten() {
+        let in_repository = part == path || part.ends_with(DOT_WEOND_DIR);
+        if in_repository && fs::symlink_metadata(part).is_ok_and(|m| m.file_type().is_symlink()) {
+            bail!(
+                "{} is a symlink; remove it to link this folder",
+                part.display()
+            );
+        }
+    }
+    fs::write(path, format!("{content}\n"))
+        .with_context(|| format!("failed to write {}", path.display()))
 }
 
 fn nonempty_owned(value: Option<String>) -> Option<String> {
@@ -127,8 +161,7 @@ pub fn save_link_file_at(
         workspace_id: workspace_id.and_then(nonempty_ref),
     };
     let content = serde_json::to_string_pretty(&link)?;
-    fs::write(path, format!("{content}\n"))
-        .with_context(|| format!("failed to write {}", path.display()))
+    write_link_file(path, &content)
 }
 
 fn persist_link(
@@ -171,8 +204,7 @@ pub fn save_dot_weond_project_in_dir(
             .map(str::to_string),
     };
     let content = serde_json::to_string_pretty(&link)?;
-    fs::write(&path, format!("{content}\n"))
-        .with_context(|| format!("failed to write {}", path.display()))?;
+    write_link_file(&path, &content)?;
     Ok(path)
 }
 
@@ -358,6 +390,30 @@ mod tests {
         assert_eq!(chosen.project_slug, "dot-app");
         assert_eq!(chosen.project_id.as_deref(), Some("proj-456"));
         assert_eq!(chosen.workspace_id.as_deref(), Some("ws-1"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_repository_cannot_point_the_link_elsewhere() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let precious = outside.path().join("precious");
+        fs::write(&precious, "keep").unwrap();
+        let path = tmp.path().join(LINK_FILE_NAME);
+        symlink(&precious, &path).unwrap();
+        assert!(save_link_file_at(&path, "my-app", "", None).is_err());
+        symlink(outside.path(), tmp.path().join(DOT_WEOND_DIR)).unwrap();
+        assert!(save_dot_weond_project_in_dir(tmp.path(), "my-app", "", None).is_err());
+        assert_eq!(fs::read_to_string(&precious).unwrap(), "keep");
+        assert!(!outside.path().join(DOT_WEOND_PROJECT_FILE).exists());
+
+        fs::remove_file(&path).unwrap();
+        symlink("/dev/zero", &path).unwrap();
+        assert!(load_linked_target_from(&path).is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, " ".repeat(70_000)).unwrap();
+        assert!(load_linked_target_from(&path).is_err());
     }
 
     #[test]

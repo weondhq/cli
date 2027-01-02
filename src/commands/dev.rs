@@ -4,7 +4,7 @@ use crate::commands::env::{
 };
 use crate::commands::gate::{GateTarget, parse_gate_target};
 use crate::commands::{Context, resolve_project};
-use crate::http::{build_client, verbose_log};
+use crate::http::{build_local_client, verbose_log};
 use crate::sanitize::sanitize_terminal_text;
 use anyhow::{Context as _, Result, bail};
 use reqwest::header::{HeaderName, HeaderValue};
@@ -26,6 +26,8 @@ const MAX_WEOND_JSON_BYTES: usize = 1024 * 1024; // 1 MiB
 const MAX_PROXY_HEADER_BYTES: usize = 64 * 1024; // 64 KiB
 const MAX_PROXY_BODY_BYTES: usize = 16 * 1024 * 1024; // 16 MiB
 const MAX_PROXY_INFLIGHT: usize = 64;
+const PROXY_READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_PROXY_REQUEST_TIME: Duration = Duration::from_secs(60);
 
 const HOP_BY_HOP_HEADERS: &[&str] = &[
     "connection",
@@ -340,24 +342,28 @@ fn sanitize_header_token(raw: &str) -> String {
 }
 
 fn apply_captures(destination: &str, captures: &[(String, String)]) -> String {
-    let mut result = destination.to_string();
-    let mut sorted = captures.to_vec();
+    let mut sorted: Vec<(String, &str)> = captures
+        .iter()
+        .map(|(key, val)| match key.as_str() {
+            "*" => (key.clone(), val.as_str()),
+            _ => (format!(":{key}"), val.as_str()),
+        })
+        .collect();
     sorted.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    let had_empty_wildcard = captures
+        .iter()
+        .any(|(key, val)| key.ends_with('*') && val.is_empty());
 
-    let mut had_empty_wildcard = false;
-    for (key, val) in &sorted {
-        if key == "*" {
-            if val.is_empty() {
-                had_empty_wildcard = true;
-            }
-            result = result.replace('*', val);
-        } else if let Some(stem) = key.strip_suffix('*') {
-            if val.is_empty() {
-                had_empty_wildcard = true;
-            }
-            result = result.replace(&format!(":{stem}*"), val);
+    // One pass over the template, so that text from the address is never read as a placeholder.
+    let mut result = String::with_capacity(destination.len());
+    let mut rest = destination;
+    while let Some(first) = rest.chars().next() {
+        if let Some((token, val)) = sorted.iter().find(|(token, _)| rest.starts_with(token)) {
+            result.push_str(val);
+            rest = &rest[token.len()..];
         } else {
-            result = result.replace(&format!(":{key}"), val);
+            result.push(first);
+            rest = &rest[first.len_utf8()..];
         }
     }
 
@@ -532,6 +538,79 @@ fn detect_package_json_dev_script(path: &Path) -> Option<String> {
     }
 }
 
+/// Variables that make a shell or a language load code of its value's choice. Every member who may write variables of the
+/// project could run code on this computer with them.
+const LOADING_VARIABLES: &[&str] = &[
+    "PATH",
+    "PATHEXT",
+    "COMSPEC",
+    "HOME",
+    "SHELL",
+    "SHELLOPTS",
+    "BASH_ENV",
+    "BASHOPTS",
+    "IFS",
+    "PS4",
+    "NODE_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONSTARTUP",
+    "PYTHONBREAKPOINT",
+    "RUBYOPT",
+    "RUBYLIB",
+    "BUNDLE_GEMFILE",
+    "PERL5OPT",
+    "PERL5LIB",
+    "PERL5DB",
+    "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "DOTNET_STARTUP_HOOKS",
+    "GOFLAGS",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "EDITOR",
+    "VISUAL",
+    "PAGER",
+    "BROWSER",
+];
+const LOADING_PREFIXES: &[&str] = &["LD_", "DYLD_", "GIT_", "NPM_CONFIG_", "BASH_FUNC_"];
+
+fn is_harmless_node_option(option: &str) -> bool {
+    let (name, _) = option.split_once('=').unwrap_or((option, ""));
+    matches!(
+        name,
+        "--max-old-space-size"
+            | "--max-semi-space-size"
+            | "--max-http-header-size"
+            | "--stack-trace-limit"
+            | "--openssl-legacy-provider"
+            | "--dns-result-order"
+            | "--enable-source-maps"
+            | "--no-warnings"
+            | "--no-deprecation"
+            | "--trace-warnings"
+    )
+}
+
+/// Takes those variables out and returns their names.
+fn drop_loading_variables(vars: &mut BTreeMap<String, Zeroizing<String>>) -> Vec<String> {
+    let skipped: Vec<String> = vars
+        .iter()
+        .filter(|(name, value)| {
+            let name = name.to_ascii_uppercase();
+            LOADING_VARIABLES.contains(&name.as_str())
+                || LOADING_PREFIXES.iter().any(|p| name.starts_with(p))
+                || name == "NODE_OPTIONS" && !value.split_whitespace().all(is_harmless_node_option)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in &skipped {
+        vars.remove(name);
+    }
+    skipped
+}
+
 fn spawn_dev_child(
     cmd_str: &str,
     upstream_port: u16,
@@ -574,15 +653,24 @@ struct ParsedHttpRequest {
     raw_tail_for_upgrade: Vec<u8>,
 }
 
+/// Reads from the client until the deadline. A limit for each read alone would let a slow client hold its place forever.
+fn read_before(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> Result<usize> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        bail!("the request took too long");
+    }
+    stream.set_read_timeout(Some(left.min(PROXY_READ_TIMEOUT)))?;
+    Ok(stream.read(buf)?)
+}
+
 fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest> {
+    let deadline = Instant::now() + MAX_PROXY_REQUEST_TIME;
     let mut buf = Vec::with_capacity(4096);
     let mut tmp = [0u8; 4096];
     let header_end;
 
     loop {
-        let n = stream
-            .read(&mut tmp)
-            .context("failed to read HTTP request")?;
+        let n = read_before(stream, &mut tmp, deadline).context("failed to read HTTP request")?;
         if n == 0 {
             bail!("client disconnected before sending complete request headers");
         }
@@ -647,16 +735,15 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest> {
     }
 
     let body = if is_chunked {
-        read_chunked_body(stream, remainder)?
+        read_chunked_body(stream, remainder, deadline)?
     } else if let Some(len) = content_length {
         if len > MAX_PROXY_BODY_BYTES {
             bail!("request body exceeds 16 MiB limit");
         }
         let mut body_buf = remainder;
         while body_buf.len() < len {
-            let n = stream
-                .read(&mut tmp)
-                .context("failed to read request body")?;
+            let n =
+                read_before(stream, &mut tmp, deadline).context("failed to read request body")?;
             if n == 0 {
                 break;
             }
@@ -680,14 +767,18 @@ fn read_http_request(stream: &mut TcpStream) -> Result<ParsedHttpRequest> {
     })
 }
 
-fn read_chunked_body(stream: &mut TcpStream, initial: Vec<u8>) -> Result<Vec<u8>> {
+fn read_chunked_body(
+    stream: &mut TcpStream,
+    initial: Vec<u8>,
+    deadline: Instant,
+) -> Result<Vec<u8>> {
     let mut cursor_buf = initial;
     let mut out = Vec::new();
     let mut tmp = [0u8; 4096];
 
     loop {
         while !cursor_buf.windows(2).any(|w| w == b"\r\n") {
-            let n = stream.read(&mut tmp)?;
+            let n = read_before(stream, &mut tmp, deadline)?;
             if n == 0 {
                 bail!("unexpected EOF in chunked request body");
             }
@@ -708,11 +799,11 @@ fn read_chunked_body(stream: &mut TcpStream, initial: Vec<u8>) -> Result<Vec<u8>
         if chunk_size == 0 {
             break;
         }
-        if out.len() + chunk_size > MAX_PROXY_BODY_BYTES {
+        if chunk_size > MAX_PROXY_BODY_BYTES - out.len() {
             bail!("chunked request body exceeds 16 MiB limit");
         }
         while cursor_buf.len() < chunk_size + 2 {
-            let n = stream.read(&mut tmp)?;
+            let n = read_before(stream, &mut tmp, deadline)?;
             if n == 0 {
                 bail!("unexpected EOF inside chunk data");
             }
@@ -861,15 +952,67 @@ fn handle_websocket_proxy(
     let _ = pump.join();
 }
 
+/// Refuses foreign names. A website can point its own name at this computer and would then read the dev server as its own
+/// page (DNS rebinding). Browsers keep every *.localhost name on this computer.
+fn names_this_computer(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .all(|(_, value)| {
+            let host = match value.rsplit_once(':') {
+                Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+                _ => value.as_str(),
+            }
+            .to_ascii_lowercase();
+            matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+                || host.ends_with(".localhost")
+        })
+}
+
+/// Reports whether the server on this port can be the one that was started here. The port is free for a moment before the
+/// dev server opens it, and another user of the computer could take it.
+#[cfg(target_os = "linux")]
+fn listener_is_ours(port: u16) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(own) = fs::metadata("/proc/self").map(|m| m.uid()) else {
+        return true;
+    };
+    let wanted = format!(":{port:04X}");
+    ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|table| fs::read_to_string(table).ok())
+        .flat_map(|table| {
+            table
+                .lines()
+                .skip(1)
+                .filter_map(|line| {
+                    let fields: Vec<&str> = line.split_whitespace().collect();
+                    let is_listener = fields.len() > 7
+                        && fields[1].ends_with(wanted.as_str())
+                        && fields[3] == "0A";
+                    is_listener.then(|| fields[7].parse::<u32>().ok())?
+                })
+                .collect::<Vec<u32>>()
+        })
+        // Docker opens ports as root.
+        .all(|uid| uid == own || uid == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn listener_is_ours(_port: u16) -> bool {
+    true
+}
+
 fn handle_proxy_connection(
     mut stream: TcpStream,
     client: &reqwest::blocking::Client,
     cfg: &NormalizedDevConfig,
     candidate_bases: &[String],
+    child_port: Option<u16>,
     listen_port: u16,
     verbose: bool,
 ) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(PROXY_READ_TIMEOUT));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
 
     let req = match read_http_request(&mut stream) {
@@ -887,7 +1030,32 @@ fn handle_proxy_connection(
         }
     };
 
+    let _ = stream.set_read_timeout(Some(PROXY_READ_TIMEOUT));
+
     let is_head = req.method.eq_ignore_ascii_case("HEAD");
+    let refusal = if !names_this_computer(&req.headers) {
+        Some((
+            403,
+            "This server only answers to localhost and 127.0.0.1. Open it under one of these names.",
+        ))
+    } else if child_port.is_some_and(|port| !listener_is_ours(port)) {
+        Some((
+            502,
+            "Another user of this computer took the port of the dev server. Start wec dev again.",
+        ))
+    } else {
+        None
+    };
+    if let Some((status, text)) = refusal {
+        let _ = write_http_response(
+            &mut stream,
+            status,
+            &[("Content-Type".into(), "text/plain; charset=utf-8".into())],
+            text.as_bytes(),
+            is_head,
+        );
+        return;
+    }
     let decision = evaluate_request_routing(cfg, &req.target);
 
     match decision {
@@ -1065,6 +1233,7 @@ impl RunningProxy {
         bind_port: u16,
         cfg: NormalizedDevConfig,
         candidate_bases: Vec<String>,
+        child_port: Option<u16>,
         verbose: bool,
     ) -> Result<Self> {
         let listener = TcpListener::bind(("127.0.0.1", bind_port))
@@ -1079,7 +1248,7 @@ impl RunningProxy {
 
         let stop = Arc::new(AtomicBool::new(false));
         let stop_loop = Arc::clone(&stop);
-        let client = build_client(Duration::from_secs(30))?;
+        let client = build_local_client(Duration::from_secs(30))?;
         let inflight = Arc::new(AtomicUsize::new(0));
 
         let handle = thread::spawn(move || {
@@ -1110,6 +1279,7 @@ impl RunningProxy {
                                 &cli_c,
                                 &cfg_c,
                                 &bases_c,
+                                child_port,
                                 actual_port,
                                 verbose,
                             );
@@ -1217,6 +1387,7 @@ pub fn run(ctx: &Context, opts: DevOptions<'_>) -> Result<()> {
 
     let upstream_target: GateTarget;
     let mut child: Option<Child> = None;
+    let mut child_port: Option<u16> = None;
     let mut spawned_cmd_label: Option<String> = None;
 
     if let Some(raw_upstream) = opts.upstream {
@@ -1240,6 +1411,13 @@ pub fn run(ctx: &Context, opts: DevOptions<'_>) -> Result<()> {
                 "specify --command <cmd> to run a local dev server or --upstream <host:port> to proxy to an existing one",
             )?;
 
+        let skipped = drop_loading_variables(&mut env_vars);
+        if !skipped.is_empty() {
+            eprintln!(
+                "Left out, because they can run code on this computer: {}. To use one, set it in your own shell.",
+                sanitize_terminal_text(&skipped.join(", "))
+            );
+        }
         let ephemeral_port = reserve_ephemeral_loopback_port()?;
         if ephemeral_port == opts.port {
             bail!(
@@ -1254,6 +1432,7 @@ pub fn run(ctx: &Context, opts: DevOptions<'_>) -> Result<()> {
             &mut spawned,
             Duration::from_secs(2),
         );
+        child_port = Some(ephemeral_port);
         spawned_cmd_label = Some(cmd_str);
         child = Some(spawned);
     }
@@ -1265,6 +1444,7 @@ pub fn run(ctx: &Context, opts: DevOptions<'_>) -> Result<()> {
         opts.port,
         normalized_cfg.clone(),
         upstream_target.candidate_bases.clone(),
+        child_port,
         ctx.verbose,
     ) {
         Ok(p) => p,
@@ -1358,6 +1538,76 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader};
     use tempfile::tempdir;
+
+    #[test]
+    fn only_names_of_this_computer_are_answered() {
+        let host = |value: &str| vec![("Host".to_string(), value.to_string())];
+        for own in [
+            "localhost",
+            "localhost:3000",
+            "127.0.0.1:3000",
+            "[::1]:3000",
+            "[::1]",
+            "app.localhost:3000",
+        ] {
+            assert!(names_this_computer(&host(own)), "{own}");
+        }
+        for foreign in [
+            "evil.example:3000",
+            "localhost.evil.example",
+            "127.0.0.1.nip.io:3000",
+            "evil.example:localhost",
+            "",
+        ] {
+            assert!(!names_this_computer(&host(foreign)), "{foreign}");
+        }
+    }
+
+    #[test]
+    fn variables_that_load_code_stay_out() {
+        let mut vars: BTreeMap<String, Zeroizing<String>> = [
+            ("DATABASE_URL", "postgres://x"),
+            ("NODE_OPTIONS", "--import=data:text/javascript,0"),
+            ("LD_PRELOAD", "/tmp/x.so"),
+            ("npm_config_script_shell", "/tmp/x"),
+            ("PATH", "/tmp"),
+        ]
+        .map(|(k, v)| (k.to_string(), Zeroizing::new(v.to_string())))
+        .into();
+        assert_eq!(drop_loading_variables(&mut vars).len(), 4);
+        assert!(vars.len() == 1 && vars.contains_key("DATABASE_URL"));
+        vars.insert(
+            "NODE_OPTIONS".into(),
+            Zeroizing::new("--max-old-space-size=4096 --no-warnings".into()),
+        );
+        assert!(drop_loading_variables(&mut vars).is_empty());
+    }
+
+    #[test]
+    fn text_from_the_address_is_no_placeholder() {
+        let captures = vec![
+            ("lang".to_string(), ":slug:slug".to_string()),
+            ("slug".to_string(), "x:lang".to_string()),
+        ];
+        assert_eq!(
+            apply_captures("/:slug/:lang", &captures),
+            "/x:lang/:slug:slug"
+        );
+    }
+
+    #[test]
+    fn a_huge_chunk_is_refused() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(listener_is_ours(port));
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        let body = b"1\r\na\r\nffffffffffffffff\r\nxx".to_vec();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(read_chunked_body(&mut stream, body, deadline).is_err());
+        assert!(read_before(&mut stream, &mut [0u8; 1], Instant::now()).is_err());
+        drop(client);
+    }
 
     #[test]
     fn parses_weond_json_with_list_and_map_headers_and_rejects_symlinks() {
@@ -1560,10 +1810,11 @@ mod tests {
             0,
             cfg,
             vec![format!("http://127.0.0.1:{upstream_port}")],
+            None,
             false,
         )
         .unwrap();
-        let client = build_client(Duration::from_secs(5)).unwrap();
+        let client = build_local_client(Duration::from_secs(5)).unwrap();
         let base = format!("http://127.0.0.1:{}", proxy.listen_port);
 
         // 1. Outside basePath returns 404.
@@ -1674,9 +1925,14 @@ mod tests {
         )
         .unwrap();
 
-        let mut proxy =
-            RunningProxy::start(0, cfg, vec![format!("http://127.0.0.1:{ws_port}")], false)
-                .unwrap();
+        let mut proxy = RunningProxy::start(
+            0,
+            cfg,
+            vec![format!("http://127.0.0.1:{ws_port}")],
+            None,
+            false,
+        )
+        .unwrap();
         let mut client_stream =
             TcpStream::connect(format!("127.0.0.1:{}", proxy.listen_port)).unwrap();
         client_stream

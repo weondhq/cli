@@ -1,6 +1,6 @@
 use crate::commands::Context;
 use crate::http::{
-    build_client, format_rest_error, read_bounded_body, validate_api_base_url,
+    build_client, build_local_client, format_rest_error, read_bounded_body, validate_api_base_url,
     validate_gate_callback_url, verbose_log,
 };
 use crate::sanitize::sanitize_terminal_text;
@@ -546,6 +546,7 @@ pub fn run_open(
             sanitize_terminal_text(&opened.gate.url)
         );
         println!("  Forwarding:  {local_display}");
+        println!("               Your server sees visitors as requests to this local address.");
         println!("  Gate ID:     {}", sanitize_terminal_text(&opened.gate.id));
         println!(
             "  Expires at:  {} (hard 3-hour max)",
@@ -574,7 +575,7 @@ pub fn run_open(
     let inflight = Arc::new(AtomicUsize::new(0));
     let verbose = ctx.verbose;
     let json_mode = ctx.json;
-    let shared_local_client = build_client(Duration::from_secs(25))?;
+    let shared_local_client = build_local_client(Duration::from_secs(25))?;
     let shared_respond_client = build_client(Duration::from_secs(20))?;
     let batch_poll_url = build_batch_poll_url(&poll_url, 8);
 

@@ -25,6 +25,39 @@ fn consume_string_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>)
     }
 }
 
+/// Escapes what JSON leaves as it is but a terminal acts on: C1 control characters and bidi overrides. They only occur
+/// inside strings, so the JSON keeps its meaning.
+pub fn escape_json_controls(encoded: &str) -> String {
+    let mut out = String::with_capacity(encoded.len());
+    for ch in encoded.chars() {
+        if matches!(ch, '\u{007f}'..='\u{009f}') || is_bidi_control(ch) {
+            out.push_str(&format!("\\u{:04x}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[test]
+fn json_output_escapes_terminal_controls() {
+    let value = serde_json::json!({ "a": "x\u{009b}31m\u{202e}y\u{7f}é", "b": "line\nnext" });
+    let safe = escape_json_controls(&serde_json::to_string_pretty(&value).unwrap());
+    assert!(safe.contains("x\\u009b31m\\u202ey\\u007fé"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&safe).unwrap(),
+        value
+    );
+}
+
+/// The same as `sanitize_terminal_text` for text that may have several lines.
+pub fn sanitize_terminal_lines(raw: &str) -> String {
+    raw.lines()
+        .map(sanitize_terminal_text)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Strips ANSI escape sequences, C0/C1 control characters, and Unicode bidi overrides
 /// from remote text before printing it to the terminal.
 pub fn sanitize_terminal_text(raw: &str) -> String {

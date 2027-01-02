@@ -508,6 +508,10 @@ pub(crate) fn format_dotenv_value(val: &str) -> String {
     if !needs_quotes {
         return val.to_string();
     }
+    // Inside single quotes neither a shell nor the dotenv libraries replace anything.
+    if val.contains(['$', '`']) && !val.contains(['\'', '\n', '\r', '\0']) {
+        return format!("'{val}'");
+    }
     let mut out = String::with_capacity(val.len() + 4);
     out.push('"');
     for ch in val.chars() {
@@ -517,6 +521,7 @@ pub(crate) fn format_dotenv_value(val: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '$' => out.push_str("\\$"),
+            '`' => out.push_str("\\`"),
             '\0' => {}
             c => out.push(c),
         }
@@ -567,6 +572,7 @@ pub(crate) fn decode_dotenv_value(raw_val: &str) -> Zeroizing<String> {
                     Some('\\') => decoded.push('\\'),
                     Some('"') => decoded.push('"'),
                     Some('$') => decoded.push('$'),
+                    Some('`') => decoded.push('`'),
                     Some(other) => {
                         decoded.push('\\');
                         decoded.push(other);
@@ -856,6 +862,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_written_value_never_runs_in_a_shell() {
+        for value in ["`id`", "$(id)", "it's `id`", "a\n`id` $HOME", "'`\"\\"] {
+            let written = format_dotenv_value(value);
+            assert_eq!(decode_dotenv_value(&written).as_str(), value, "{written}");
+            let bare = written.replace("\\`", "").replace("\\$", "");
+            assert!(
+                written.starts_with('\'') || !bare.contains(['`', '$']),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
     fn rejects_invalid_env_keys_on_set_and_rm() {
         let ctx = Context {
             api_base: "https://api.weond.com".into(),
@@ -928,7 +947,7 @@ mod tests {
         let serialized = serialize_dotenv(&vars, Some("Pulled test"));
         assert!(serialized.contains("PLAIN=hello_world-1.0\n"));
         assert!(serialized.contains("EMPTY=\"\"\n"));
-        assert!(serialized.contains("DOLLAR=\"p@ss\\$word\"\n"));
+        assert!(serialized.contains("DOLLAR='p@ss$word'\n"));
         assert!(serialized.contains("QUOTES_SLASH=\"a\\\"b\\\\c\"\n"));
         assert!(serialized.contains("MULTILINE=\"line1\\nline2\\r\\nline3\"\n"));
 

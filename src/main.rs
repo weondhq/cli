@@ -46,13 +46,15 @@ fn main() {
                 },
                 |f| f.code.as_str(),
             );
-            eprintln!(
-                "{}",
-                serde_json::json!({ "error": { "code": code, "message": format!("{err:#}") } })
-            );
+            let answer =
+                serde_json::json!({ "error": { "code": code, "message": format!("{err:#}") } });
+            eprintln!("{}", sanitize::escape_json_controls(&answer.to_string()));
         } else {
             let word = ui::paint_if(ui::color_on_stderr(), ui::Tone::Bad, "Error:");
-            eprintln!("{word} {err:#}");
+            eprintln!(
+                "{word} {}",
+                sanitize::sanitize_terminal_lines(&format!("{err:#}"))
+            );
         }
         std::process::exit(if sign_in { 3 } else { 1 });
     }

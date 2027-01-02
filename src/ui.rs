@@ -72,6 +72,7 @@ fn tone_of(word: &str) -> Option<Tone> {
 
 /// `deployHookId` becomes `Deploy hook ID`.
 pub fn label(key: &str) -> String {
+    let key = sanitize_terminal_text(key);
     let mut out = String::new();
     for (i, ch) in key.chars().enumerate() {
         if ch.is_ascii_uppercase() && i > 0 {
